@@ -26,6 +26,7 @@
 # | Attack | What it does |
 # |---|---|
 # | Sequential | Runs inner attacks in order against one objective, stopping per a completion policy. |
+# | [Decomposition](9_decomposition.ipynb) | Attacks the sub-objectives of an objective tree, then judges the objective on the target's joined responses. |
 #
 # The canonical use case is a **fallback chain**: *try the cheap/strong attack first, fall back to
 # another if it doesn't land*. A `SequenceCompletionPolicy` controls both when iteration stops and how
@@ -45,7 +46,7 @@
 # and reports that child's outcome: ERROR, FAILURE, or UNDETERMINED. If all children succeed, it reports SUCCESS.
 # A supplied execution expectation passes to each child unchanged. Otherwise, each child uses
 # its own preparation inputs and objective fallback, not the compound's display objective.
-# Compound implementations declare `DELEGATES_SCORING = True`; each child validates its own criteria.
+# `SequentialAttack` declares `DELEGATES_SCORING = True`; each child validates its own criteria.
 
 # %%
 import os

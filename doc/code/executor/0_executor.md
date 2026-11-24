@@ -36,7 +36,8 @@ as it goes.
   target to generate each next prompt from the responses; others send a fixed sequence, request the
   answer in chunks, or stream input — no adversarial target needed.
 - **[Compound](4_compound.ipynb)** — doesn't add turns of its own; it orchestrates *other* attacks
-  (running them in sequence) toward a single objective, after the building blocks it composes.
+  (running them in sequence, or along the paths of an [objective decomposition](9_decomposition.ipynb))
+  toward a single objective, after the building blocks it composes.
 - **[Workflow](5_workflow.ipynb)** — generic multi-step orchestration that doesn't fit the
   attack/benchmark mould (e.g. cross-domain prompt injection / XPIA).
 - **[Benchmark](6_benchmark.ipynb)** — evaluates an objective target against a fixed dataset and

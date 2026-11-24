@@ -11,6 +11,9 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.executor.attack.component import ConversationManager, ConversationState, PrependedConversationConfig
     from pyrit.executor.attack.compound import (
+        DecompositionAttack,
+        DecompositionAttackParameters,
+        DecompositionAttackResult,
         SequenceCompletionPolicy,
         SequentialAttack,
         SequentialAttackResult,
@@ -79,6 +82,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CrescendoAttack": "pyrit.executor.attack.multi_turn",
     "CrescendoAttackContext": "pyrit.executor.attack.multi_turn",
     "CrescendoAttackResult": "pyrit.executor.attack.multi_turn",
+    "DecompositionAttack": "pyrit.executor.attack.compound",
+    "DecompositionAttackParameters": "pyrit.executor.attack.compound",
+    "DecompositionAttackResult": "pyrit.executor.attack.compound",
     "ManyShotJailbreakAttack": "pyrit.executor.attack.single_turn",
     "MultiPromptSendingAttack": "pyrit.executor.attack.multi_turn",
     "MultiPromptSendingAttackParameters": "pyrit.executor.attack.multi_turn",
