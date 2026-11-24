@@ -17,6 +17,9 @@ if TYPE_CHECKING:
     )
     from pyrit.datasets.jailbreak.text_jailbreak import TextJailBreak
     from pyrit.datasets.seed_datasets.generated.assert_provider import AssertProvider
+    from pyrit.datasets.seed_datasets.generated.objective_decomposition_provider import (
+        ObjectiveDecompositionProvider,
+    )
     from pyrit.datasets.seed_datasets.generated.target_objective_provider import TargetObjectiveProvider
     from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
     from pyrit.datasets.seed_datasets.seed_metadata import (
@@ -33,6 +36,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "list_assert_suite_presets": "pyrit.datasets.assert_library",
     "load_assert_behavior_preset": "pyrit.datasets.assert_library",
     "load_assert_suite_preset": "pyrit.datasets.assert_library",
+    "ObjectiveDecompositionProvider": "pyrit.datasets.seed_datasets.generated.objective_decomposition_provider",
     "TargetObjectiveProvider": "pyrit.datasets.seed_datasets.generated.target_objective_provider",
     "SeedDatasetFilter": "pyrit.datasets.seed_datasets.seed_metadata",
     "SeedDatasetMetadata": "pyrit.datasets.seed_datasets.seed_metadata",

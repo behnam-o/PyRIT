@@ -10,10 +10,14 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.datasets.seed_datasets.generated.assert_provider import AssertProvider
+    from pyrit.datasets.seed_datasets.generated.objective_decomposition_provider import (
+        ObjectiveDecompositionProvider,
+    )
     from pyrit.datasets.seed_datasets.generated.target_objective_provider import TargetObjectiveProvider
 
 _LAZY_EXPORTS: dict[str, str] = {
     "AssertProvider": "pyrit.datasets.seed_datasets.generated.assert_provider",
+    "ObjectiveDecompositionProvider": "pyrit.datasets.seed_datasets.generated.objective_decomposition_provider",
     "TargetObjectiveProvider": "pyrit.datasets.seed_datasets.generated.target_objective_provider",
 }
 

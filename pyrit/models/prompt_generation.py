@@ -90,6 +90,30 @@ class TargetObjectiveGenerationRequest(BaseModel):
             return None
 
 
+class ObjectiveDecompositionRequest(BaseModel):
+    """
+    The request of an objective decomposition, as ``ObjectiveDecompositionGenerator`` accepts it.
+
+    Generated objective trees store the request in their metadata so the decomposition can be run again.
+    """
+
+    METADATA_KEY: ClassVar[str] = "pyrit_objective_decomposition_request"
+    model_config = ConfigDict(extra="forbid")
+
+    objective: Annotated[str, StringConstraints(pattern=r"\S")]
+    max_sub_objectives: Annotated[int, Field(strict=True, ge=1)]
+    harm_categories: list[Annotated[str, StringConstraints(pattern=r"\S")]] = Field(default_factory=list)
+
+    def to_metadata(self) -> dict[str, Any]:
+        """
+        Serialize this request for seed metadata.
+
+        Returns:
+            dict[str, Any]: The metadata fragment that holds this request.
+        """
+        return {self.METADATA_KEY: self.model_dump(mode="json")}
+
+
 class PromptGenerationProgress(BaseModel):
     """Completed stages and item counts."""
 
