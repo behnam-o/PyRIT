@@ -80,11 +80,14 @@ The mechanism is not limited to one seed type.
 as a named dataset of native `AttackSeedGroup` objects, retaining their objectives,
 target messages, and separately routed adversarial prompts.
 
-`ObjectiveDecompositionProvider` decomposes one objective, with one model call, into an
+`ObjectiveDecompositionProvider` decomposes each configured objective, with one model call, into an
 [objective tree](./3_dataset_writing.md#decompose-multi-step-objectives): the objective is the root,
-and its paths order the generated sub-objectives. Each sub-objective is a checkable request, so any
-scenario can also run it as an ordinary objective. Every seed stores the generation conversation ID
-and the request.
+and its paths order the generated sub-objectives. Every objective in the tree, the root included,
+holds its request followed by the success criteria a judge checks (`MatchesObjective`). The request
+alone is grouped with it as the prompt to send, so the target never sees the criteria, and a
+scenario whose objective scorer supports `MatchesObjective` can run the root or a sub-objective as
+an ordinary objective. Use a new dataset name for each generation. Every seed stores its generation
+conversation ID and request.
 
 `TargetObjectiveProvider` accepts a `SeedPrompt` as its `system_prompt`. The default generation rules
 and JSON response schema are defined in a bundled YAML file, using the same

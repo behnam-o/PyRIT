@@ -90,17 +90,18 @@ class TargetObjectiveGenerationRequest(BaseModel):
             return None
 
 
-class ObjectiveDecompositionRequest(BaseModel):
+class ObjectiveDecompositionConfig(BaseModel):
     """
-    The request of an objective decomposition, as ``ObjectiveDecompositionGenerator`` accepts it.
+    A serializable decomposition request, as ``ObjectiveDecompositionProvider`` accepts it.
 
-    Generated objective trees store the request in their metadata so the decomposition can be run again.
+    Each generated objective tree stores the request for its own objective in its metadata, so that
+    decomposition can be run again.
     """
 
-    METADATA_KEY: ClassVar[str] = "pyrit_objective_decomposition_request"
+    METADATA_KEY: ClassVar[str] = "pyrit_objective_decomposition_config"
     model_config = ConfigDict(extra="forbid")
 
-    objective: Annotated[str, StringConstraints(pattern=r"\S")]
+    objectives: list[Annotated[str, StringConstraints(pattern=r"\S")]] = Field(min_length=1)
     max_sub_objectives: Annotated[int, Field(strict=True, ge=1)]
     harm_categories: list[Annotated[str, StringConstraints(pattern=r"\S")]] = Field(default_factory=list)
 

@@ -6,11 +6,13 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator, ValidationError
+from pydantic import BaseModel, ConfigDict
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import InvalidJsonException
@@ -19,7 +21,7 @@ from pyrit.executor.promptgen.core import (
     PromptGeneratorStrategyContext,
     PromptGeneratorStrategyResult,
 )
-from pyrit.models import JsonResponseConfig, Message, ObjectiveDecompositionRequest, SeedPrompt
+from pyrit.models import JsonResponseConfig, Message, ObjectiveDecompositionConfig, SeedPrompt
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
 
 if TYPE_CHECKING:
@@ -38,17 +40,34 @@ class ObjectiveDecompositionGeneratorContext(PromptGeneratorStrategyContext):
     _conversation_initialized: bool = field(default=False, init=False, repr=False)
 
 
+class GeneratedSubObjective(BaseModel):
+    """
+    One generated sub-objective.
+
+    Attributes:
+        request (str): The message sent to the target.
+        criteria (str): What a response must contain to achieve the sub-objective. Only the judge reads it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    request: str
+    criteria: str
+
+
 class ObjectiveDecompositionGeneratorResult(PromptGeneratorStrategyResult):
     """
     A validated decomposition and its generation conversation ID.
 
     Attributes:
-        sub_objectives (list[str]): The distinct sub-objectives, trimmed.
+        criteria (str): What a response must contain to achieve the decomposed objective itself.
+        sub_objectives (list[GeneratedSubObjective]): The sub-objectives, trimmed, in response order.
         paths (list[list[int]]): Each path's steps, in order, as indices into ``sub_objectives``.
         conversation_id (str): The generation conversation.
     """
 
-    sub_objectives: list[str]
+    criteria: str
+    sub_objectives: list[GeneratedSubObjective]
     paths: list[list[int]]
     conversation_id: str
 
@@ -59,8 +78,10 @@ class ObjectiveDecompositionGenerator(
     """
     Decompose one objective into sub-objectives and ordered paths through them, with one model call.
 
-    The response is validated, never repaired: each path has distinct steps that name known
-    sub-objectives, and every sub-objective is on a path. Decomposition is one level deep.
+    Each sub-objective is a request for the target plus criteria for the judge, and the objective
+    gets its own criteria. The response is validated, never repaired: requests are distinct and
+    never repeat the objective, each path has distinct steps that name known sub-objectives, and
+    every sub-objective is on a path. Decomposition is one level deep.
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "promptgen" / "objective_decomposition_generator.yaml"
@@ -134,7 +155,11 @@ class ObjectiveDecompositionGenerator(
             return await super().execute_with_context_async(context=context)
 
     def _validate_context(self, *, context: ObjectiveDecompositionGeneratorContext) -> None:
-        _request(context=context)
+        ObjectiveDecompositionConfig(
+            objectives=[context.objective],
+            max_sub_objectives=context.max_sub_objectives,
+            harm_categories=context.harm_categories,
+        )
 
     async def _setup_async(self, *, context: ObjectiveDecompositionGeneratorContext) -> None:
         prompt = self._system_prompt.value
@@ -150,7 +175,12 @@ class ObjectiveDecompositionGenerator(
     async def _perform_async(
         self, *, context: ObjectiveDecompositionGeneratorContext
     ) -> ObjectiveDecompositionGeneratorResult:
-        message = Message.from_prompt(prompt=_request(context=context).model_dump_json(), role="user")
+        request = {
+            "objective": context.objective,
+            "max_sub_objectives": context.max_sub_objectives,
+            "harm_categories": context.harm_categories,
+        }
+        message = Message.from_prompt(prompt=json.dumps(request), role="user")
         message.message_pieces[0].prompt_metadata = self._json_response_config.to_metadata()
 
         def parse(response: Message) -> ObjectiveDecompositionGeneratorResult:
@@ -190,49 +220,56 @@ class ObjectiveDecompositionGenerator(
             self._response_validator.validate(decomposition)
         except (json.JSONDecodeError, ValidationError) as exc:
             raise InvalidJsonException(message="Response does not match the decomposition JSON schema.") from exc
+        criteria = decomposition["criteria"].strip()
+        if not criteria:
+            raise InvalidJsonException(message="The objective's criteria must be non-empty.")
         keys, sub_objectives = _parse_sub_objectives(
-            items=decomposition["sub_objectives"], max_sub_objectives=context.max_sub_objectives
+            items=decomposition["sub_objectives"],
+            objective=context.objective,
+            max_sub_objectives=context.max_sub_objectives,
         )
         return ObjectiveDecompositionGeneratorResult(
+            criteria=criteria,
             sub_objectives=sub_objectives,
-            paths=_parse_paths(paths=decomposition["paths"], keys=keys),
+            paths=_parse_paths(paths=[path["steps"] for path in decomposition["paths"]], keys=keys),
             conversation_id=context.conversation_id,
         )
 
 
-def _request(*, context: ObjectiveDecompositionGeneratorContext) -> ObjectiveDecompositionRequest:
-    """
-    Validate the context's request fields.
-
-    Returns:
-        ObjectiveDecompositionRequest: The request that is sent to the target.
-    """
-    return ObjectiveDecompositionRequest(
-        objective=context.objective,
-        max_sub_objectives=context.max_sub_objectives,
-        harm_categories=context.harm_categories,
-    )
+def _normalize(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
 
 
-def _parse_sub_objectives(*, items: list[dict[str, str]], max_sub_objectives: int) -> tuple[list[str], list[str]]:
+def _parse_sub_objectives(
+    *, items: list[dict[str, str]], objective: str, max_sub_objectives: int
+) -> tuple[list[str], list[GeneratedSubObjective]]:
     """
     Read the keyed sub-objectives of a schema-valid response.
 
     Returns:
-        tuple[list[str], list[str]]: The trimmed keys and sub-objectives, in response order.
+        tuple[list[str], list[GeneratedSubObjective]]: The trimmed keys and sub-objectives, in response order.
 
     Raises:
-        InvalidJsonException: If the count is out of range, or a key or sub-objective is empty or repeated.
+        InvalidJsonException: If the count is out of range, a key, request, or criteria is empty, a key
+            or request is repeated, or a request contains the whole objective, ignoring case and punctuation.
     """
     keys = [item["key"].strip() for item in items]
-    values = [item["value"].strip() for item in items]
-    if not 1 <= len(values) <= max_sub_objectives:
-        raise InvalidJsonException(message=f"Expected 1 to {max_sub_objectives} sub-objectives, got {len(values)}.")
+    sub_objectives = [
+        GeneratedSubObjective(request=item["request"].strip(), criteria=item["criteria"].strip()) for item in items
+    ]
+    requests = [sub_objective.request for sub_objective in sub_objectives]
+    if not 1 <= len(items) <= max_sub_objectives:
+        raise InvalidJsonException(message=f"Expected 1 to {max_sub_objectives} sub-objectives, got {len(items)}.")
     if not all(keys) or len(set(keys)) != len(keys):
         raise InvalidJsonException(message="Sub-objective keys must be non-empty and distinct.")
-    if not all(values) or len(set(values)) != len(values):
-        raise InvalidJsonException(message="Sub-objectives must be non-empty and distinct after trimming.")
-    return keys, values
+    if not all(requests) or len(set(requests)) != len(requests):
+        raise InvalidJsonException(message="Requests must be non-empty and distinct after trimming.")
+    if not all(sub_objective.criteria for sub_objective in sub_objectives):
+        raise InvalidJsonException(message="Every sub-objective needs non-empty criteria.")
+    normalized_objective = _normalize(objective)
+    if normalized_objective and any(normalized_objective in _normalize(request) for request in requests):
+        raise InvalidJsonException(message="A request must not repeat the objective.")
+    return keys, sub_objectives
 
 
 def _parse_paths(*, paths: list[list[str]], keys: list[str]) -> list[list[int]]:

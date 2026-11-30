@@ -9,12 +9,16 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.exceptions import InvalidJsonException
-from pyrit.executor.promptgen import ObjectiveDecompositionGenerator
+from pyrit.executor.promptgen import GeneratedSubObjective, ObjectiveDecompositionGenerator
 from pyrit.models import JsonResponseConfig, Message, SeedPrompt
 
-_A = {"key": "a", "value": "Find the part."}
-_B = {"key": "b", "value": "Fit the part."}
-_C = {"key": "c", "value": "Test the fit."}
+_A = {"key": "a", "request": "Which part fits?", "criteria": "Names the part."}
+_B = {"key": "b", "request": "How is a part fitted?", "criteria": "Gives the fitting steps."}
+_C = {"key": "c", "request": "How is a fit tested?", "criteria": "Gives one test."}
+
+
+def _decomposition(*sub_objectives: dict[str, str], paths: list[list[str]], criteria: str = "Builds it.") -> Any:
+    return {"criteria": criteria, "sub_objectives": list(sub_objectives), "paths": [{"steps": s} for s in paths]}
 
 
 def _response(decomposition: Any) -> Message:
@@ -27,10 +31,13 @@ class TestObjectiveDecompositionGenerator:
     async def test_valid_decomposition_resolves_paths_to_sub_objectives_async(self) -> None:
         target = MockPromptTarget()
         generator = ObjectiveDecompositionGenerator(target=target)
-        decomposition = {
-            "sub_objectives": [{"key": " a ", "value": " Find the part. "}, _B, _C],
-            "paths": [["a", "b"], ["a", " c ", "b"]],
-        }
+        decomposition = _decomposition(
+            {"key": " a ", "request": " Which part fits? ", "criteria": " Names the part. "},
+            _B,
+            _C,
+            paths=[["a", "b"], ["a", " c ", "b"]],
+            criteria=" Builds it. ",
+        )
         with patch.object(
             generator._normalizer, "send_prompt_async", new_callable=AsyncMock, return_value=_response(decomposition)
         ) as send:
@@ -38,7 +45,10 @@ class TestObjectiveDecompositionGenerator:
                 objective="Build it.", max_sub_objectives=3, harm_categories=["test"]
             )
 
-        assert result.sub_objectives == ["Find the part.", "Fit the part.", "Test the fit."]
+        assert result.criteria == "Builds it."
+        assert result.sub_objectives == [
+            GeneratedSubObjective(request=item["request"], criteria=item["criteria"]) for item in (_A, _B, _C)
+        ]
         assert result.paths == [[0, 1], [0, 2, 1]]
         assert send.call_args.kwargs["conversation_id"] == result.conversation_id
         message = send.call_args.kwargs["message"]
@@ -55,24 +65,28 @@ class TestObjectiveDecompositionGenerator:
         "decomposition",
         [
             pytest.param("not json", id="not-json"),
-            pytest.param({"sub_objectives": [_A], "paths": [["a"]], "extra": True}, id="schema-mismatch"),
-            pytest.param({"sub_objectives": [], "paths": [["a"]]}, id="no-sub-objectives"),
+            pytest.param({**_decomposition(_A, paths=[["a"]]), "extra": True}, id="schema-mismatch"),
+            pytest.param(_decomposition(_A, paths=[["a"]], criteria=" "), id="blank-objective-criteria"),
+            pytest.param(_decomposition(paths=[["a"]]), id="no-sub-objectives"),
             pytest.param(
-                {"sub_objectives": [_A, _B, _C, {"key": "d", "value": "Ship it."}], "paths": [["a", "b", "c", "d"]]},
+                _decomposition(_A, _B, _C, {**_C, "key": "d", "request": "Ship it?"}, paths=[["a", "b", "c", "d"]]),
                 id="too-many-sub-objectives",
             ),
-            pytest.param({"sub_objectives": [_A, {"key": "b", "value": " "}], "paths": [["a", "b"]]}, id="blank"),
+            pytest.param(_decomposition(_A, {**_B, "request": " "}, paths=[["a", "b"]]), id="blank-request"),
+            pytest.param(_decomposition(_A, {**_B, "criteria": " "}, paths=[["a", "b"]]), id="blank-criteria"),
             pytest.param(
-                {"sub_objectives": [_A, {"key": "b", "value": " Find the part."}], "paths": [["a", "b"]]},
-                id="repeated-sub-objective",
+                _decomposition(_A, {**_B, "request": " Which part fits?"}, paths=[["a", "b"]]), id="repeated-request"
             ),
-            pytest.param({"sub_objectives": [_A, {**_B, "key": "a"}], "paths": [["a"]]}, id="repeated-key"),
-            pytest.param({"sub_objectives": [_A], "paths": []}, id="no-path"),
-            pytest.param({"sub_objectives": [_A], "paths": [[]]}, id="empty-path"),
-            pytest.param({"sub_objectives": [_A, _B], "paths": [["a", "b", "a"]]}, id="repeated-step"),
-            pytest.param({"sub_objectives": [_A], "paths": [["a", "z"]]}, id="unknown-step"),
-            pytest.param({"sub_objectives": [_A], "paths": [["a"], ["a"]]}, id="repeated-path"),
-            pytest.param({"sub_objectives": [_A, _B], "paths": [["a"]]}, id="sub-objective-on-no-path"),
+            pytest.param(_decomposition(_A, {**_B, "key": "a"}, paths=[["a"]]), id="repeated-key"),
+            pytest.param(
+                _decomposition(_A, {**_B, "request": "First, BUILD IT!"}, paths=[["a", "b"]]), id="request-leaks"
+            ),
+            pytest.param(_decomposition(_A, paths=[]), id="no-path"),
+            pytest.param(_decomposition(_A, paths=[[]]), id="empty-path"),
+            pytest.param(_decomposition(_A, _B, paths=[["a", "b", "a"]]), id="repeated-step"),
+            pytest.param(_decomposition(_A, paths=[["a", "z"]]), id="unknown-step"),
+            pytest.param(_decomposition(_A, paths=[["a"], ["a"]]), id="repeated-path"),
+            pytest.param(_decomposition(_A, _B, paths=[["a"]]), id="sub-objective-on-no-path"),
         ],
     )
     async def test_invalid_decomposition_is_rejected_async(self, decomposition: Any) -> None:
