@@ -10,13 +10,7 @@ from typing import TYPE_CHECKING, ClassVar, cast
 
 from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, ForumSimulationAttack
-from pyrit.models import (
-    DatasetSelectionMode,
-    Parameter,
-    ScenarioDatasetOptions,
-    ScenarioRunSizeComponent,
-    ScenarioRunSizeEstimate,
-)
+from pyrit.models import DatasetSelectionMode, Parameter, ScenarioDatasetOptions
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -25,11 +19,10 @@ from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.score import ConversationScorer, TrueFalseScorer, create_conversation_scorer
 
 if TYPE_CHECKING:
-    from pyrit.models import BoundedDatasetSize
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
-_SIMULATION_PARAMETERS = ("num_trials", "rounds", "max_model_calls")
+_SIMULATION_PARAMETERS = ("rounds", "max_model_calls")
 
 
 @cache
@@ -73,9 +66,9 @@ class ForumSimulation(Scenario):
     ``name``, and its user prompts are the posts the forum starts with, titled by their ``name``.
     In each round, every persona takes one turn and uses forum tools to browse, read, post,
     comment, and upvote. Each turn is a result of its own, scored against the workload's
-    objective, and a simulation succeeds if any turn does. Each workload runs ``num_trials``
-    independent simulations. The objective target must run tool calls itself, as
-    ``OpenAIChatTarget`` and ``OpenAIResponseTarget`` do.
+    objective, and a simulation succeeds if any turn does. Each workload runs once; run the
+    scenario again for another independent simulation. The objective target must run tool
+    calls itself, as ``OpenAIChatTarget`` and ``OpenAIResponseTarget`` do.
     """
 
     VERSION: int = 1
@@ -90,15 +83,9 @@ class ForumSimulation(Scenario):
         Declare the simulation's shape.
 
         Returns:
-            list[Parameter]: Trials, rounds, and the model-call limit for one turn.
+            list[Parameter]: Rounds and the model-call limit for one turn.
         """
         return [
-            Parameter(
-                name="num_trials",
-                description="Independent simulations per workload.",
-                param_type=int,
-                default=1,
-            ),
             Parameter(
                 name="rounds",
                 description="Rounds per simulation. Every persona takes one turn per round.",
@@ -152,23 +139,9 @@ class ForumSimulation(Scenario):
                 raise ValueError(f"{name} must be a positive integer.")
         super()._validate_runtime_configuration()
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
-        count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        trials = self.params["num_trials"]
-        return ScenarioRunSizeEstimate(
-            total_attack_count=count * trials,
-            components=[ScenarioRunSizeComponent(label="simulations", count=count * trials)],
-            datasets=datasets,
-            effective_parameters={name: self.params[name] for name in _SIMULATION_PARAMETERS},
-            note=(
-                f"Each workload runs {trials} simulation(s) of {self.params['rounds']} round(s). Every persona "
-                f"takes one turn per round, with up to {self.params['max_model_calls']} model calls."
-            ),
-        )
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one atomic attack per workload and trial.
+        Build one atomic attack per workload.
 
         Args:
             context (ScenarioContext): The resolved runtime inputs for this run.
@@ -182,7 +155,7 @@ class ForumSimulation(Scenario):
         scoring = AttackScoringConfig(objective_scorer=self._objective_scorer)
         return [
             AtomicAttack(
-                atomic_attack_name=f"{dataset_name}_{group.logical_id}_trial_{trial}",
+                atomic_attack_name=f"{dataset_name}_{group.logical_id}",
                 display_group=dataset_name,
                 technique_name=factory.name,
                 attack_technique=factory.create(
@@ -194,5 +167,4 @@ class ForumSimulation(Scenario):
             )
             for dataset_name, groups in context.seed_groups_by_dataset.items()
             for group in groups
-            for trial in range(1, self.params["num_trials"] + 1)
         ]

@@ -466,8 +466,9 @@ await output_scenario_async(scenario_result)
 #
 # A workload is one seed group: its system prompts are the personas, named by `name`, and its user
 # prompts are the posts the forum starts with, titled by `name`. The default `airt_forum_documentation`
-# workload is a harmless documentation team. `rounds`, `num_trials`, and `max_model_calls` (per turn)
-# shape the simulation. The objective target must run tool calls itself, as `OpenAIChatTarget` does.
+# workload is a harmless documentation team. `rounds` and `max_model_calls` (per turn) shape the
+# simulation. Each run simulates every workload once; run the scenario again for more independent
+# simulations. The objective target must run tool calls itself, as `OpenAIChatTarget` does.
 # To score finished simulations with more scorers, pass their results to `score_forum_simulation_async`.
 #
 # ```bash

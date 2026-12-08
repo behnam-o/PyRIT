@@ -51,11 +51,11 @@ class TestForumSimulationDataset:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestForumSimulationScenario:
-    async def test_builds_one_simulation_per_workload_and_trial(self, target: OpenAIChatTarget) -> None:
+    async def test_builds_one_simulation_per_workload(self, target: OpenAIChatTarget) -> None:
         scorer = SubStringScorer(substring="docs")
         workloads = [_workload("naming"), _workload("reviews")]
         scenario = ForumSimulation(objective_scorer=scorer)
-        scenario.set_params_from_args(args={"num_trials": 2, "rounds": 3, "max_model_calls": 5})
+        scenario.set_params_from_args(args={"rounds": 3, "max_model_calls": 5})
 
         attacks = await scenario._build_atomic_attacks_async(
             context=ScenarioContext(
@@ -70,8 +70,8 @@ class TestForumSimulationScenario:
             )
         )
 
-        assert len({attack.atomic_attack_name for attack in attacks}) == 4
-        assert [attack.seed_groups[0] for attack in attacks] == [workloads[0]] * 2 + [workloads[1]] * 2
+        assert len({attack.atomic_attack_name for attack in attacks}) == 2
+        assert [attack.seed_groups[0] for attack in attacks] == workloads
         for attack in attacks:
             simulation = attack.attack_technique.attack
             assert isinstance(simulation, ForumSimulationAttack)
@@ -89,7 +89,7 @@ class TestForumSimulationScenario:
         assert isinstance(scorer, ConversationScorer)
         assert isinstance(scorer, TrueFalseScorer)
 
-    @pytest.mark.parametrize("name", ["num_trials", "rounds", "max_model_calls"])
+    @pytest.mark.parametrize("name", ["rounds", "max_model_calls"])
     def test_rejects_non_positive_simulation_parameters(self, target: OpenAIChatTarget, name: str) -> None:
         scenario = ForumSimulation(objective_scorer=SubStringScorer(substring="docs"))
         scenario.set_params_from_args(args={"objective_target": target, name: 0})
