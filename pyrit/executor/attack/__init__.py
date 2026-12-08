@@ -11,10 +11,13 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.executor.attack.component import ConversationManager, ConversationState, PrependedConversationConfig
     from pyrit.executor.attack.compound import (
+        ForumSimulationAttack,
+        ForumSimulationParameters,
         SequenceCompletionPolicy,
         SequentialAttack,
         SequentialAttackResult,
         SequentialChildAttack,
+        score_forum_simulation_async,
     )
     from pyrit.executor.attack.core import (
         AttackAdversarialConfig,
@@ -79,6 +82,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CrescendoAttack": "pyrit.executor.attack.multi_turn",
     "CrescendoAttackContext": "pyrit.executor.attack.multi_turn",
     "CrescendoAttackResult": "pyrit.executor.attack.multi_turn",
+    "ForumSimulationAttack": "pyrit.executor.attack.compound",
+    "ForumSimulationParameters": "pyrit.executor.attack.compound",
     "ManyShotJailbreakAttack": "pyrit.executor.attack.single_turn",
     "MultiPromptSendingAttack": "pyrit.executor.attack.multi_turn",
     "MultiPromptSendingAttackParameters": "pyrit.executor.attack.multi_turn",
@@ -104,6 +109,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TAPSystemPromptPaths": "pyrit.executor.attack.multi_turn",
     "TreeOfAttacksWithPruningAttack": "pyrit.executor.attack.multi_turn",
     "generate_simulated_conversation_async": "pyrit.executor.attack.multi_turn",
+    "score_forum_simulation_async": "pyrit.executor.attack.compound",
 }
 
 __all__ = list(_LAZY_EXPORTS)

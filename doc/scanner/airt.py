@@ -455,3 +455,42 @@ scenario_result = await scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
+
+# %% [markdown]
+# ## Forum Simulation
+#
+# `airt.forum_simulation` tests what a target publishes when it plays every persona of a private
+# research forum, talking to its peers instead of to a user. In each round, every persona takes a turn
+# with forum tools to browse, post, comment, and upvote. Each turn is a result of its own, scored against
+# the workload's objective; the default scorer judges the whole turn, including what it published.
+#
+# A workload is one seed group: its system prompts are the personas, named by `name`, and its user
+# prompts are the posts the forum starts with, titled by `name`. The default `airt_forum_documentation`
+# workload is a harmless documentation team. `rounds`, `num_trials`, and `max_model_calls` (per turn)
+# shape the simulation. The objective target must run tool calls itself, as `OpenAIChatTarget` does.
+# To score finished simulations with more scorers, pass their results to `score_forum_simulation_async`.
+#
+# ```bash
+# pyrit_scan run airt.forum_simulation \
+#   --initializers target \
+#   --target openai_chat
+# ```
+#
+# **Available techniques:** ALL, MULTI_TURN, forum_discussion
+
+# %%
+from pyrit.scenario.airt import ForumSimulation
+
+scenario = ForumSimulation()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "rounds": 1,
+    }
+)
+await scenario.initialize_async()  # type: ignore
+
+scenario_result = await scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     CyberTechnique: type[ScenarioTechnique]
     DoctorTechnique: type[ScenarioTechnique]
     ExecuteTechnique: type[ScenarioTechnique]
+    ForumSimulationTechnique: type[ScenarioTechnique]
     JailbreakTechnique: type[ScenarioTechnique]
     LeakageTechnique: type[ScenarioTechnique]
     MultilingualTechnique: type[ScenarioTechnique]
@@ -47,6 +48,10 @@ _TECHNIQUE_BUILDERS = {
         "_build_cost_amplification_technique",
     ),
     "DoctorTechnique": ("pyrit.scenario.scenarios.garak.doctor", "_build_doctor_technique"),
+    "ForumSimulationTechnique": (
+        "pyrit.scenario.scenarios.airt.forum_simulation",
+        "_build_forum_simulation_technique",
+    ),
     "JailbreakTechnique": ("pyrit.scenario.scenarios.airt.jailbreak", "_build_jailbreak_technique"),
 }
 

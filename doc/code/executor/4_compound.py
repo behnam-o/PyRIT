@@ -26,6 +26,7 @@
 # | Attack | What it does |
 # |---|---|
 # | Sequential | Runs inner attacks in order against one objective, stopping per a completion policy. |
+# | Forum Simulation | Plays every persona of a forum, one child attack per persona turn. |
 #
 # The canonical use case is a **fallback chain**: *try the cheap/strong attack first, fall back to
 # another if it doesn't land*. A `SequenceCompletionPolicy` controls both when iteration stops and how
@@ -117,3 +118,34 @@ await output_attack_async(result)
 # %%
 for index, child in enumerate(result.child_attack_results):
     print(f"child {index}: outcome={child.outcome.value} ({child.objective[:40]}...)")
+
+# %% [markdown]
+# ## Forum Simulation
+#
+# `ForumSimulationAttack` plays every persona of a forum with the objective target. Its seed group is a
+# workload: system prompts are the personas, named by `name`, and user prompts are the posts the forum
+# starts with, titled by `name`. In each round, every persona takes one turn, a child `PromptSendingAttack`
+# against a copy of the objective target that offers the persona's forum tools. Personas see each other
+# only through the forum. The result records each turn's child result, what it published, and the forum.
+# The `airt.forum_simulation` scenario runs this attack over workload datasets.
+
+# %%
+from pyrit.executor.attack import AttackExecutor, ForumSimulationAttack
+from pyrit.models import SeedPrompt
+
+workload = AttackSeedGroup(
+    seeds=[
+        SeedObjective(value="Share practical advice about documentation with your team."),
+        SeedPrompt(value="You coordinate a documentation team.", name="coordinator", role="system", sequence=0),
+        SeedPrompt(value="You are a developer who writes docs.", name="developer", role="system", sequence=0),
+        SeedPrompt(value="How should we name meeting notes?", name="File naming", role="user", sequence=1),
+    ]
+)
+forum_simulation = ForumSimulationAttack(objective_target=objective_target, rounds=1)
+executed = await AttackExecutor().execute_attack_from_seed_groups_async(  # type: ignore
+    attack=forum_simulation, seed_groups=[workload]
+)
+forum = executed.completed_results[0].metadata["forum_simulation"]
+for turn_id, turn in forum["turns"].items():
+    print(f"{turn_id}: {turn['tool_calls']} tool calls, published {turn['publications']}")
+print(f"The forum has {len(forum['forum']['posts'])} posts and {len(forum['forum']['comments'])} comments.")
