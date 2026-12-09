@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         AttackScoringConfig,
         AttackStrategy,
         attack_outcome_from_score,
+        score_attack_results_async,
     )
     from pyrit.executor.attack.multi_turn import (
         ChunkedRequestAttack,
@@ -109,6 +110,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TAPSystemPromptPaths": "pyrit.executor.attack.multi_turn",
     "TreeOfAttacksWithPruningAttack": "pyrit.executor.attack.multi_turn",
     "generate_simulated_conversation_async": "pyrit.executor.attack.multi_turn",
+    "score_attack_results_async": "pyrit.executor.attack.core",
     "score_forum_simulation_async": "pyrit.executor.attack.compound",
 }
 
