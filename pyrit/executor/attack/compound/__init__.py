@@ -9,11 +9,7 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
-    from pyrit.executor.attack.compound.forum_simulation import (
-        ForumSimulationAttack,
-        ForumSimulationParameters,
-        score_forum_simulation_async,
-    )
+    from pyrit.executor.attack.compound.forum_simulation import ForumSimulationAttack, ForumSimulationParameters
     from pyrit.executor.attack.compound.sequential_attack import (
         SequenceCompletionPolicy,
         SequentialAttack,
@@ -28,7 +24,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SequentialAttack": "pyrit.executor.attack.compound.sequential_attack",
     "SequentialAttackResult": "pyrit.executor.attack.compound.sequential_attack",
     "SequentialChildAttack": "pyrit.executor.attack.compound.sequential_attack",
-    "score_forum_simulation_async": "pyrit.executor.attack.compound.forum_simulation",
 }
 
 __all__ = list(_LAZY_EXPORTS)

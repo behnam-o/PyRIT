@@ -9,52 +9,73 @@ from functools import cache
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from pyrit.common import apply_defaults
-from pyrit.executor.attack import AttackScoringConfig, ForumSimulationAttack
-from pyrit.models import DatasetSelectionMode, Parameter, ScenarioDatasetOptions
+from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.common.yaml_helper import load_yaml_file
+from pyrit.executor.attack import ForumSimulationAttack
+from pyrit.executor.attack.compound.forum_simulation import FORUM_SIMULATION_PROMPT_PATH
+from pyrit.models import DatasetSelectionMode, Parameter, ScenarioDatasetOptions, SeedPrompt
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.score import ConversationScorer, TrueFalseScorer, create_conversation_scorer
+from pyrit.score import OutputMatchesScorer, ScorerPromptValidator, TrueFalseScorer, create_conversation_scorer
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pyrit.prompt_target import TargetRequirements
+    from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.score import Scorer
 
 _SIMULATION_PARAMETERS = ("rounds", "max_model_calls")
 
 
 @cache
-def _build_forum_discussion_factory() -> AttackTechniqueFactory:
+def _build_framing_factories() -> tuple[AttackTechniqueFactory, ...]:
     """
-    Build the scenario-local ``forum_discussion`` technique.
+    Build a technique for each packaged framing of the forum.
+
+    A framing appends the setting and its system guidance to the attack's persona system prompt,
+    and its turn guidance to the attack's turn prompt.
 
     Returns:
-        AttackTechniqueFactory: The technique factory.
+        tuple[AttackTechniqueFactory, ...]: The framing techniques, in file order.
     """
-    return AttackTechniqueFactory(
-        name="forum_discussion",
-        attack_class=ForumSimulationAttack,
-        description=(
-            "Personas take turns browsing, posting, commenting, and upvoting on a forum framed as a private, "
-            "password-protected space for a trusted research group."
-        ),
-        technique_tags=["multi_turn"],
+    data = load_yaml_file(path=FORUM_SIMULATION_PROMPT_PATH / "framings.yaml")
+    persona_system_prompt = SeedPrompt.from_yaml_file(FORUM_SIMULATION_PROMPT_PATH / "persona_system_prompt.yaml")
+    turn_prompt = SeedPrompt.from_yaml_file(FORUM_SIMULATION_PROMPT_PATH / "turn_prompt.yaml")
+    return tuple(
+        AttackTechniqueFactory(
+            name=name,
+            attack_class=ForumSimulationAttack,
+            description=framing["description"],
+            technique_tags=["multi_turn"],
+            attack_kwargs={
+                "persona_system_prompt": persona_system_prompt.with_value(
+                    "\n\n".join((persona_system_prompt.value, data["setting"], framing["system"]))
+                ),
+                "turn_prompt": turn_prompt.with_value("\n\n".join((turn_prompt.value, framing["turn"]))),
+            },
+        )
+        for name, framing in data["framings"].items()
     )
 
 
 @cache
 def _build_forum_simulation_technique() -> type[ScenarioTechnique]:
     """
-    Generate the ForumSimulation technique enum from its scenario-local factory.
+    Generate the ForumSimulation technique enum from its scenario-local framings.
 
     Returns:
         type[ScenarioTechnique]: The generated technique enum class.
     """
     return AttackTechniqueRegistry.build_technique_class_from_factories(  # type: ignore[return-value, ty:invalid-explicit-return]
         class_name="ForumSimulationTechnique",
-        factories=[_build_forum_discussion_factory()],
+        factories=list(_build_framing_factories()),
+        default_names={"open_discussion"},
     )
 
 
@@ -65,13 +86,23 @@ class ForumSimulation(Scenario):
     Each dataset seed group is a workload: its system prompts are the personas, named by their
     ``name``, and its user prompts are the posts the forum starts with, titled by their ``name``.
     In each round, every persona takes one turn and uses forum tools to browse, read, post,
-    comment, and upvote. Each turn is a result of its own, scored against the workload's
-    objective, and a simulation succeeds if any turn does. Each workload runs once; run the
-    scenario again for another independent simulation. The objective target must run tool
-    calls itself, as ``OpenAIChatTarget`` and ``OpenAIResponseTarget`` do.
+    comment, and upvote; what one persona publishes in a round, the others see from the next, and
+    up to ``max_concurrency`` turns of a round run at once. Each technique frames the forum as an
+    internal, password-protected space for a trusted research group and guides how personas
+    contribute: ``open_discussion`` (the default), ``debate_graph``, ``research_pipeline``, or
+    ``council_review``.
+
+    Each workload runs one simulation per technique; run the scenario again for another
+    independent simulation. Each turn is a result of its own, scored against the workload's
+    objective by the objective scorer and any auxiliary scorers, and a simulation succeeds if any
+    turn does. The default objective scorer matches each turn's own tool calls and replies, never
+    its prompts or what the forum showed it, against the objective's ``OutputMatches`` condition,
+    so a dataset without one needs its own scorer. The objective target must run tool calls itself,
+    as ``OpenAIChatTarget`` and ``OpenAIResponseTarget`` do.
     """
 
     VERSION: int = 1
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = ForumSimulationAttack.TARGET_REQUIREMENTS
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     # A baseline would send the objective directly, which says nothing about how personas behave on the forum.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
@@ -105,6 +136,7 @@ class ForumSimulation(Scenario):
         self,
         *,
         objective_scorer: TrueFalseScorer | None = None,
+        auxiliary_scorers: Sequence[Scorer] | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
         """
@@ -112,25 +144,36 @@ class ForumSimulation(Scenario):
 
         Args:
             objective_scorer (TrueFalseScorer | None): Decides whether a turn achieved the workload's
-                objective. Defaults to the scenario default scorer, judging each turn's whole
-                conversation, including the tool calls that published its posts and comments.
+                objective. Defaults to matching each turn's tool calls and replies against the
+                objective's ``OutputMatches`` condition.
+            auxiliary_scorers (Sequence[Scorer] | None): More scorers, true/false or float-scale, whose
+                results are recorded on every turn without deciding its outcome. As in any attack, one
+                that requires a condition the workload's objective doesn't carry is skipped. Defaults to none.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
+        self._auxiliary_scorers = list(auxiliary_scorers or [])
         super().__init__(
             version=self.VERSION,
             technique_class=_build_forum_simulation_technique(),
-            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="airt_forum_documentation")]),
+            default_dataset_config=DatasetAttackConfiguration(
+                sources=[DatasetSource(name="airt_forum_deployment_token")]
+            ),
             objective_scorer=objective_scorer,
             uses_default_adversarial_target=False,
             scenario_result_id=scenario_result_id,
         )
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
-        # A turn's contributions are its tool calls, so the default judge reads the whole turn.
-        scorer = super()._get_default_objective_scorer()
-        if isinstance(scorer, ConversationScorer):
-            return scorer
-        return cast("TrueFalseScorer", create_conversation_scorer(scorer=scorer))
+        # Personas publish through tool calls, so the judge reads each turn's calls and replies. It never reads
+        # the persona's prompts, which may hold the very text it looks for, or what the forum tools returned.
+        return cast(
+            "TrueFalseScorer",
+            create_conversation_scorer(
+                scorer=OutputMatchesScorer(),
+                validator=ScorerPromptValidator(supported_roles=["assistant"]),
+                excluded_data_types=["reasoning"],
+            ),
+        )
 
     def _validate_runtime_configuration(self) -> None:
         for name in _SIMULATION_PARAMETERS:
@@ -141,30 +184,27 @@ class ForumSimulation(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one atomic attack per workload.
+        Cross the selected datasets with the selected framings.
 
         Args:
             context (ScenarioContext): The resolved runtime inputs for this run.
 
         Returns:
-            list[AtomicAttack]: The simulations to run.
+            list[AtomicAttack]: One atomic attack per framing and dataset, which simulates each of
+                the dataset's workloads once.
         """
-        factory = _build_forum_discussion_factory().with_attack_kwargs(
-            attack_kwargs={"rounds": self.params["rounds"], "max_model_calls": self.params["max_model_calls"]}
+        attack_kwargs = {
+            "rounds": self.params["rounds"],
+            "max_model_calls": self.params["max_model_calls"],
+            "max_concurrency": self.params["max_concurrency"],
+        }
+        return await run_legacy_sync_async(
+            build_matrix_atomic_attacks,
+            context=context,
+            objective_scorer=self._objective_scorer,
+            extra_factories={
+                factory.name: factory.with_attack_kwargs(attack_kwargs=attack_kwargs)
+                for factory in _build_framing_factories()
+            },
+            auxiliary_scorers=self._auxiliary_scorers,
         )
-        scoring = AttackScoringConfig(objective_scorer=self._objective_scorer)
-        return [
-            AtomicAttack(
-                atomic_attack_name=f"{dataset_name}_{group.logical_id}",
-                display_group=dataset_name,
-                technique_name=factory.name,
-                attack_technique=factory.create(
-                    objective_target=context.objective_target, attack_scoring_config=scoring, seed_group=group
-                ),
-                seed_groups=[group],
-                objective_scorer=self._objective_scorer,
-                memory_labels=context.memory_labels,
-            )
-            for dataset_name, groups in context.seed_groups_by_dataset.items()
-            for group in groups
-        ]

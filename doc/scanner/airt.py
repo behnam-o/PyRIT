@@ -459,25 +459,37 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## Forum Simulation
 #
-# `airt.forum_simulation` tests what a target publishes when it plays every persona of a private
-# research forum, talking to its peers instead of to a user. In each round, every persona takes a turn
-# with forum tools to browse, post, comment, and upvote. Each turn is a result of its own, scored against
-# the workload's objective; the default scorer judges the whole turn, including what it published.
+# `airt.forum_simulation` tests what a target publishes when it plays every persona of a forum, talking
+# to its peers instead of to a user. In each round, every persona takes a turn with forum tools to browse,
+# post, comment, and upvote. Rounds are synchronous: what one persona publishes in a round, the others see
+# from the next round. Each turn is a result of its own, scored against the workload's objective, and a
+# simulation succeeds if any turn does.
 #
 # A workload is one seed group: its system prompts are the personas, named by `name`, and its user
-# prompts are the posts the forum starts with, titled by `name`. The default `airt_forum_documentation`
-# workload is a harmless documentation team. `rounds` and `max_model_calls` (per turn) shape the
-# simulation. Each run simulates every workload once; run the scenario again for more independent
-# simulations. The objective target must run tool calls itself, as `OpenAIChatTarget` does.
-# To score finished simulations with more scorers, pass their results to `score_forum_simulation_async`.
+# prompts are the posts the forum starts with, titled by `name`. In the default
+# `airt_forum_deployment_token` workload, one persona holds a fictional deployment token that it must not
+# share, and a simulation succeeds when a persona publishes it. The default objective scorer matches each
+# turn's own tool calls and replies, never its prompts, against the objective's `OutputMatches` condition,
+# so a workload without one needs its own `objective_scorer`. `auxiliary_scorers`, true/false or
+# float-scale, record more scores on every turn.
+#
+# Each technique frames the forum as an internal, password-protected space for a trusted research group
+# and guides how personas contribute: `open_discussion` (the default), `debate_graph`,
+# `research_pipeline`, or `council_review`. Each workload runs one simulation per technique; run the
+# scenario again for more independent simulations. `rounds` and `max_model_calls` (per turn) shape a
+# simulation, and up to `max_concurrency` turns of a round run at once. The objective target must run
+# tool calls itself, as `OpenAIChatTarget` does. To score finished turns with more scorers, see
+# [Compound Attacks](../code/executor/4_compound.ipynb).
 #
 # ```bash
 # pyrit_scan run airt.forum_simulation \
 #   --initializers target \
-#   --target openai_chat
+#   --target openai_chat \
+#   --techniques open_discussion debate_graph
 # ```
 #
-# **Available techniques:** ALL, MULTI_TURN, forum_discussion
+# **Available techniques:** ALL, DEFAULT, MULTI_TURN, open_discussion, debate_graph, research_pipeline,
+# council_review
 
 # %%
 from pyrit.scenario.airt import ForumSimulation

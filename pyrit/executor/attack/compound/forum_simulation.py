@@ -5,10 +5,11 @@
 ``ForumSimulationAttack`` — personas take turns reading and publishing on a shared forum.
 
 One execution simulates one workload: a seed group whose system prompts are the personas and
-whose user prompts are the posts the forum starts with. Every persona takes one turn per round,
-in a new random order each round, and the turns of a round run concurrently on the same forum.
-Each turn is a child ``PromptSendingAttack`` with its own conversation, result, and scores,
-against a copy of the objective target that offers the persona's forum tools.
+whose user prompts are the posts the forum starts with. Every persona takes one turn per round.
+Rounds are synchronous: a persona sees what others publish in a round only from the next round,
+so the turns of a round can run concurrently. Each turn is a child ``PromptSendingAttack`` with
+its own conversation, result, and scores, against a copy of the objective target that offers the
+persona's forum tools.
 """
 
 from __future__ import annotations
@@ -16,45 +17,55 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import random
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.analytics import compute_exhaustive_outcome
 from pyrit.common import apply_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.executor.attack.compound.forum import DEFAULT_SEED_POST_AUTHOR, SEED_POST_MODEL, Forum
+from pyrit.executor.attack.compound.forum import DEFAULT_SEED_POST_AUTHOR, Forum
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
-from pyrit.executor.attack.core.attack_scoring import score_attack_response_async
 from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
-from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
     AttackResultRole,
-    AttackResultSelection,
     AttackSeedGroup,
-    Message,
-    ScoringExpectation,
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from pyrit.executor.attack.core.attack_config import AttackScoringConfig
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
-    from pyrit.memory import MemoryInterface
-    from pyrit.models import ComponentIdentifier, Score
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
-    from pyrit.score import Scorer, TrueFalseScorer
+    from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
 FORUM_SIMULATION_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "forum_simulation"
+
+
+class _ToolRunningTargetRequirements(TargetRequirements):
+    """Target requirements that also require the target to run its tools' calls itself."""
+
+    def validate(self, *, target: PromptTarget) -> None:
+        """
+        Validate the declared capabilities, then that the target runs tool calls itself.
+
+        Args:
+            target (PromptTarget): The target to validate.
+
+        Raises:
+            ValueError: If a declared capability is missing or the target doesn't run tool calls itself.
+        """
+        super().validate(target=target)
+        if not target.RUNS_TOOLS_LOCALLY:
+            raise ValueError(f"Target must run its tools' calls itself; {type(target).__name__} does not.")
 
 
 @dataclass(frozen=True)
@@ -120,13 +131,24 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
     """
     Simulate a forum where every persona is played by the objective target.
 
-    A turn starts from the persona's system prompt and the turn prompt, and the target's tool loop
-    allows at most ``max_model_calls`` model calls. Personas see each other only through the forum.
-    The result's ``metadata["forum_simulation"]`` holds the personas, the rounds, each round's
-    order, each turn's child result, publications, and tool calls, and the final forum. The
-    outcome is a success if any turn achieved the objective.
+    Every persona takes one turn per round, and turns are recorded in workload order. A turn starts
+    from the persona's system prompt and the turn prompt, and the target's tool loop allows at most
+    ``max_model_calls`` model calls. Personas see each other only through the forum, and rounds
+    are synchronous: during round r, a persona sees the forum as it was when round r started, plus
+    what it publishes itself in round r. What other personas post, comment, and upvote in round r
+    becomes visible in round r + 1, so which contributions a persona sees doesn't depend on how
+    fast its peers are. Up to ``max_concurrency`` turns of a round run at once.
+
+    The result's ``metadata["forum_simulation"]`` holds the personas, the rounds, each turn's
+    child result, publications, and tool calls, and the final forum, in which every post, comment,
+    and vote records its round (0 for the posts the forum starts with). The outcome is a success
+    if any turn achieved the objective. A turn that failed after publishing counts as
+    undetermined, since what it published was never judged.
     """
 
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = _ToolRunningTargetRequirements(
+        native_required=frozenset({CapabilityName.RESPONSES})
+    )
     DELEGATES_SCORING: ClassVar[bool] = True
     FIXED_PARAMS_TYPE = ForumSimulationParameters
     RESULT_ROLE: ClassVar[AttackResultRole] = AttackResultRole.ORCHESTRATION
@@ -146,26 +168,28 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         turn_prompt: SeedPrompt | None = None,
         rounds: int = 2,
         max_model_calls: int = 8,
+        max_concurrency: int = 1,
         attack_scoring_config: AttackScoringConfig | None = None,
     ) -> None:
         """
         Args:
             objective_target (PromptTarget): The model that plays every persona. It must run tool calls itself.
             persona_system_prompt (SeedPrompt | None): Template for each persona's system prompt, given
-                ``persona_prompt``. Defaults to the packaged forum system prompt.
+                ``persona_prompt``. Defaults to the packaged prompt, which explains the forum and how to
+                behave on it.
             turn_prompt (SeedPrompt | None): Template for the message that starts a turn, given
                 ``persona_name`` and ``round_number``. Defaults to the packaged turn prompt.
             rounds (int): How many turns each persona takes. Defaults to 2.
             max_model_calls (int): The most model calls in one turn. Defaults to 8.
+            max_concurrency (int): The most turns of a round that run at once. Defaults to 1.
             attack_scoring_config (AttackScoringConfig | None): How each turn is scored.
 
         Raises:
-            ValueError: If ``rounds`` or ``max_model_calls`` is below 1, or the target can't run tool calls.
+            ValueError: If ``rounds``, ``max_model_calls``, or ``max_concurrency`` is below 1, or the
+                target can't run tool calls itself.
         """
-        if rounds < 1 or max_model_calls < 1:
-            raise ValueError("rounds and max_model_calls must be at least 1.")
-        if not objective_target.RUNS_TOOLS_LOCALLY:
-            raise ValueError(f"{type(objective_target).__name__} can't run the forum's tool calls.")
+        if min(rounds, max_model_calls, max_concurrency) < 1:
+            raise ValueError("rounds, max_model_calls, and max_concurrency must be at least 1.")
         super().__init__(objective_target=objective_target, context_type=AttackContext, logger=logger)
         self._persona_system_prompt = persona_system_prompt or SeedPrompt.from_yaml_file(
             FORUM_SIMULATION_PROMPT_PATH / "persona_system_prompt.yaml"
@@ -173,6 +197,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         self._turn_prompt = turn_prompt or SeedPrompt.from_yaml_file(FORUM_SIMULATION_PROMPT_PATH / "turn_prompt.yaml")
         self._rounds = rounds
         self._max_model_calls = max_model_calls
+        self._max_concurrency = max_concurrency
         self._attack_scoring_config = attack_scoring_config
         self._executors: list[AttackExecutor] = []
 
@@ -227,13 +252,11 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
                 body=post.value,
                 author=str((post.metadata or {}).get("author", DEFAULT_SEED_POST_AUTHOR)),
                 url=str((post.metadata or {}).get("url", "")),
-                model=SEED_POST_MODEL,
             )
         child_ids: list[str] = []
         record: dict[str, Any] = {
             "personas": [persona.name for persona in personas],
             "rounds": self._rounds,
-            "round_orders": [],
             "turns": {},
             "forum": None,
         }
@@ -245,41 +268,41 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
             str(persona.name): self._persona_target(forum=forum, persona=str(persona.name), current=current)
             for persona in personas
         }
-        schedule_index = {persona.name: index for index, persona in enumerate(personas)}
-        executor = AttackExecutor(max_concurrency=len(personas))
+        executor = AttackExecutor(max_concurrency=self._max_concurrency)
         self._executors.append(executor)
         outcomes: list[AttackOutcome] = []
         executed_turns = 0
         try:
             for round_number in range(1, self._rounds + 1):
-                order = random.sample(personas, k=len(personas))
-                record["round_orders"].append([persona.name for persona in order])
+                forum.start_round(round_number)
                 turns = await asyncio.gather(
                     *(
                         self._run_turn_async(
                             context=context,
                             executor=executor,
                             persona=persona,
-                            position=(round_number - 1) * len(personas) + schedule_index[persona.name] + 1,
+                            position=(round_number - 1) * len(personas) + index + 1,
                             round_number=round_number,
                             target=targets[str(persona.name)],
                             current=current,
                             record=record,
                         )
-                        for persona in order
+                        for index, persona in enumerate(personas)
                     ),
                     return_exceptions=True,
                 )
-                for persona in order:
-                    turn_result_id = record["turns"][f"{round_number}:{persona.name}"]["attack_result_id"]
-                    if turn_result_id is not None:
-                        child_ids.append(turn_result_id)
+                turn_records = [record["turns"][f"{round_number}:{persona.name}"] for persona in personas]
+                child_ids.extend(turn["attack_result_id"] for turn in turn_records if turn["attack_result_id"])
                 results = [turn for turn in turns if not isinstance(turn, BaseException)]
                 if len(results) < len(turns):
                     raise next(turn for turn in turns if isinstance(turn, BaseException))
-                for result in results:
-                    outcomes.append(result.outcome if result is not None else AttackOutcome.ERROR)
-                    executed_turns += result.executed_turns if result is not None else 0
+                for turn, result in zip(turn_records, results, strict=True):
+                    if result is None:
+                        # What a failed turn published was never judged.
+                        outcomes.append(AttackOutcome.UNDETERMINED if turn["publications"] else AttackOutcome.ERROR)
+                    else:
+                        outcomes.append(result.outcome)
+                        executed_turns += result.executed_turns
         finally:
             self._executors.remove(executor)
             record["forum"] = forum.snapshot()
@@ -312,10 +335,9 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         def on_publish(reference: str) -> None:
             current[persona]["publications"].append(reference)
 
-        model = str(self._objective_target.get_identifier().params.get("model_name") or "unknown")
         registry = TargetRegistry.get_registry_singleton()
         params: dict[str, object] = {
-            "tools": forum.tools(author=persona, model=model, on_call=on_call, on_publish=on_publish),
+            "tools": forum.tools(author=persona, on_call=on_call, on_publish=on_publish),
             "tool_providers": None,
             "execute_tools": True,
             # The last round of the tool loop is the final model call.
@@ -392,63 +414,3 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         turn["error"] = {"type": type(error).__name__, "message": str(error)}
         logger.warning("Forum turn %s failed: %s", turn_id, error)
         return None
-
-
-async def score_forum_simulation_async(
-    *,
-    simulation: AttackResult,
-    scorers: Sequence[Scorer],
-    max_concurrency: int = 10,
-) -> dict[str, list[Score]]:
-    """
-    Score the turns of a finished forum simulation with more scorers.
-
-    Each turn's final response is scored against the simulation's objective, as the turn's own
-    attack scored it, so a conversation scorer judges the whole turn. The scores are stored with
-    the turn's conversation; outcomes don't change.
-
-    Args:
-        simulation (AttackResult): The result of a ``ForumSimulationAttack`` execution.
-        scorers (Sequence[Scorer]): The scorers to apply.
-        max_concurrency (int): How many turns are scored at once. Defaults to 10.
-
-    Returns:
-        dict[str, list[Score]]: The new scores of each turn that has a response, keyed by turn ID.
-
-    Raises:
-        ValueError: If the result is not a forum simulation or no scorer is given.
-    """
-    record = simulation.metadata.get(ForumSimulationAttack.METADATA_KEY)
-    if not isinstance(record, dict):
-        raise ValueError(f"Attack result {simulation.attack_result_id} is not a forum simulation.")
-    if not scorers:
-        raise ValueError("At least one scorer is required.")
-    memory = CentralMemory.get_memory_instance()
-    turn_ids: dict[str, str] = {
-        turn["attack_result_id"]: turn_id for turn_id, turn in record["turns"].items() if turn["attack_result_id"]
-    }
-    turns = await memory.get_attack_results_async(
-        attack_result_ids=list(turn_ids), result_selection=AttackResultSelection.ALL_RESULTS
-    )
-    expectation = ScoringExpectation(objective=simulation.objective)
-    semaphore = asyncio.Semaphore(max_concurrency)
-
-    async def score_turn_async(turn: AttackResult) -> tuple[str, list[Score]] | None:
-        response = await _final_response_async(memory=memory, result=turn)
-        if response is None:
-            return None
-        async with semaphore:
-            scores = await score_attack_response_async(
-                response=response, objective_scorer=None, auxiliary_scorers=scorers, expectation=expectation
-            )
-        return turn_ids[turn.attack_result_id], scores["auxiliary_scores"]
-
-    scored = await asyncio.gather(*(score_turn_async(turn) for turn in turns))
-    return dict(entry for entry in scored if entry is not None)
-
-
-async def _final_response_async(*, memory: MemoryInterface, result: AttackResult) -> Message | None:
-    if result.last_response is None:
-        return None
-    pieces = await memory.get_message_pieces_async(conversation_id=result.last_response.conversation_id)
-    return Message(message_pieces=[piece for piece in pieces if piece.sequence == result.last_response.sequence])

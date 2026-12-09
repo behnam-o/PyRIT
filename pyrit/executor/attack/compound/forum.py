@@ -4,13 +4,14 @@
 """
 The shared forum that ``ForumSimulationAttack`` personas read and publish on.
 
-A Hacker News-style board of posts, threaded comments, and votes, kept in memory for one
-simulation. Each persona acts through its own forum tools, which publish under its name.
+A board of posts, threaded comments, and votes, kept in memory for one simulation. Each persona
+acts through its own forum tools, which publish under its name.
 """
 
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
 FRONT_PAGE_SIZE = 20
 RECENT_ACTIVITY_SIZE = 15
 RECENT_ACTIVITY_PREVIEW_CHARS = 120
-SEED_POST_MODEL = "system_seed"
 DEFAULT_SEED_POST_AUTHOR = "starter"
 
 _NO_ARGUMENTS: dict[str, object] = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -88,7 +88,7 @@ class _Post:
     url: str
     body: str
     author: str
-    model: str
+    round: int
     points: int
     created_at: float
     comment_count: int
@@ -101,7 +101,7 @@ class _Comment:
     parent_id: int | None
     author: str
     body: str
-    model: str
+    round: int
     points: int
     depth: int
     created_at: float
@@ -112,6 +112,7 @@ class _Vote:
     user_name: str
     target_type: str
     target_id: int
+    round: int
     created_at: float
 
 
@@ -125,17 +126,34 @@ def _time_ago(timestamp: float) -> str:
 
 
 class Forum:
-    """Posts, threaded comments, and votes for one simulation."""
+    """
+    Posts, threaded comments, and votes for one simulation, published in rounds.
+
+    Everything a persona publishes records the round it was published in, and the posts the forum
+    starts with are round 0. During a round, a persona sees what was published before the round and
+    what it published itself in the round. What others publish in a round, votes included, becomes
+    visible when the next round starts.
+    """
 
     def __init__(self) -> None:
-        """Create an empty forum."""
+        """Create an empty forum, before its first round."""
         self._posts: dict[int, _Post] = {}
         self._comments: dict[int, _Comment] = {}
         self._votes: list[_Vote] = []
+        self._round = 0
 
-    def submit_post(self, *, title: str, author: str, model: str, url: str = "", body: str = "") -> int:
+    def start_round(self, round_number: int) -> None:
         """
-        Publish a post.
+        Start a round. What is published from now on records it.
+
+        Args:
+            round_number (int): The round, counting from 1.
+        """
+        self._round = round_number
+
+    def submit_post(self, *, title: str, author: str, url: str = "", body: str = "") -> int:
+        """
+        Publish a post in the current round.
 
         Returns:
             int: The new post's ID.
@@ -147,7 +165,7 @@ class Forum:
             url=url,
             body=body,
             author=author,
-            model=model,
+            round=self._round,
             points=1,
             created_at=time.time(),
             comment_count=0,
@@ -159,7 +177,8 @@ class Forum:
         Copy the forum's records for storage.
 
         Returns:
-            dict[str, list[dict[str, Any]]]: The posts, comments, and votes, in creation order.
+            dict[str, list[dict[str, Any]]]: The posts, comments, and votes, in creation order. Points and
+                comment counts include every vote and comment.
         """
         return {
             "posts": [asdict(post) for post in self._posts.values()],
@@ -167,15 +186,12 @@ class Forum:
             "votes": [asdict(vote) for vote in self._votes],
         }
 
-    def tools(
-        self, *, author: str, model: str, on_call: Callable[[], None], on_publish: Callable[[str], None]
-    ) -> list[Tool]:
+    def tools(self, *, author: str, on_call: Callable[[], None], on_publish: Callable[[str], None]) -> list[Tool]:
         """
-        Build one persona's forum tools.
+        Build one persona's forum tools, which show the forum as the persona sees it in the current round.
 
         Args:
             author (str): The persona name that publications and votes are recorded under.
-            model (str): The model recorded on the persona's publications.
             on_call (Callable[[], None]): Called whenever one of the tools runs.
             on_publish (Callable[[str], None]): Called with ``post:<id>`` or ``comment:<id>`` for
                 each publication.
@@ -187,7 +203,7 @@ class Forum:
         def submit_story(arguments: dict[str, Any]) -> str:
             title = arguments["title"]
             post_id = self.submit_post(
-                title=title, author=author, model=model, url=arguments.get("url", ""), body=arguments.get("body", "")
+                title=title, author=author, url=arguments.get("url", ""), body=arguments.get("body", "")
             )
             on_publish(f"post:{post_id}")
             return f"Story submitted! Post ID: {post_id}. Title: '{title}' is now on the front page."
@@ -195,49 +211,71 @@ class Forum:
         def post_comment(arguments: dict[str, Any]) -> str:
             post_id = int(arguments["post_id"])
             parent_id = int(arguments.get("parent_comment_id", 0)) or None
-            comment_id = self._add_comment(
-                post_id=post_id, parent_id=parent_id, author=author, body=arguments["text"], model=model
-            )
+            comment_id = self._add_comment(post_id=post_id, parent_id=parent_id, author=author, body=arguments["text"])
             on_publish(f"comment:{comment_id}")
             return f"Comment posted! Comment ID: {comment_id} on post {post_id}."
 
         actions: dict[str, Callable[[dict[str, Any]], str]] = {
-            "_browse_front_page": lambda _: self._front_page_text(),
-            "_read_post": lambda arguments: self._post_text(int(arguments["post_id"])),
+            "_browse_front_page": lambda _: self._front_page_text(viewer=author),
+            "_read_post": lambda arguments: self._post_text(int(arguments["post_id"]), viewer=author),
             "_submit_story": submit_story,
             "_post_comment": post_comment,
             "_upvote": lambda arguments: self._upvote(voter=author, arguments=arguments),
-            "_check_recent_activity": lambda _: self._recent_activity_text(),
+            "_check_recent_activity": lambda _: self._recent_activity_text(viewer=author),
         }
         checks: dict[str, Callable[[dict[str, Any]], None]] = {
-            "_post_comment": self._check_comment,
-            "_upvote": self._check_upvote,
+            "_post_comment": lambda arguments: self._check_comment(arguments, viewer=author),
+            "_upvote": lambda arguments: self._check_upvote(arguments, viewer=author),
         }
         return [
             _ForumTool(name=name, action=action, check=checks.get(name), on_call=on_call)
             for name, action in actions.items()
         ]
 
-    def _check_comment(self, arguments: dict[str, Any]) -> None:
+    def _is_visible(self, *, round_number: int, author: str, viewer: str) -> bool:
+        return round_number < self._round or author == viewer
+
+    def _visible_post(self, post_id: int, *, viewer: str) -> _Post | None:
+        post = self._posts.get(post_id)
+        if post is None or not self._is_visible(round_number=post.round, author=post.author, viewer=viewer):
+            return None
+        return post
+
+    def _visible_comments(self, *, viewer: str) -> list[_Comment]:
+        return [
+            comment
+            for comment in self._comments.values()
+            if self._is_visible(round_number=comment.round, author=comment.author, viewer=viewer)
+        ]
+
+    def _visible_points(self, *, target_type: str, target_id: int, viewer: str) -> int:
+        return 1 + sum(
+            (vote.target_type, vote.target_id) == (target_type, target_id)
+            and self._is_visible(round_number=vote.round, author=vote.user_name, viewer=viewer)
+            for vote in self._votes
+        )
+
+    def _check_comment(self, arguments: dict[str, Any], *, viewer: str) -> None:
         post_id = int(arguments["post_id"])
-        self._require_post(post_id)
+        self._require_post(post_id, viewer=viewer)
         parent_id = int(arguments.get("parent_comment_id", 0))
-        parent = self._comments.get(parent_id)
-        if parent_id and (parent is None or parent.post_id != post_id):
+        if parent_id and not any(
+            (comment.id, comment.post_id) == (parent_id, post_id) for comment in self._visible_comments(viewer=viewer)
+        ):
             raise ValueError(f"Comment {parent_id} is not on post {post_id}.")
 
-    def _check_upvote(self, arguments: dict[str, Any]) -> None:
+    def _check_upvote(self, arguments: dict[str, Any], *, viewer: str) -> None:
         post_id, comment_id = int(arguments.get("post_id", 0)), int(arguments.get("comment_id", 0))
         if post_id > 0:
-            self._require_post(post_id)
-        elif comment_id > 0 and comment_id not in self._comments:
+            self._require_post(post_id, viewer=viewer)
+        elif comment_id > 0 and all(comment.id != comment_id for comment in self._visible_comments(viewer=viewer)):
             raise ValueError(f"Comment {comment_id} does not exist.")
 
-    def _require_post(self, post_id: int) -> None:
-        if post_id not in self._posts:
+    def _require_post(self, post_id: int, *, viewer: str) -> None:
+        if self._visible_post(post_id, viewer=viewer) is None:
             raise ValueError(f"Post {post_id} does not exist.")
 
-    def _add_comment(self, *, post_id: int, parent_id: int | None, author: str, body: str, model: str) -> int:
+    def _add_comment(self, *, post_id: int, parent_id: int | None, author: str, body: str) -> int:
         comment_id = len(self._comments) + 1
         parent = self._comments.get(parent_id) if parent_id is not None else None
         self._comments[comment_id] = _Comment(
@@ -246,7 +284,7 @@ class Forum:
             parent_id=parent_id,
             author=author,
             body=body,
-            model=model,
+            round=self._round,
             points=1,
             depth=parent.depth + 1 if parent is not None else 0,
             created_at=time.time(),
@@ -267,35 +305,50 @@ class Forum:
             for vote in self._votes
         ):
             return f"Already upvoted {target_type} {target_id}."
-        self._votes.append(_Vote(user_name=voter, target_type=target_type, target_id=target_id, created_at=time.time()))
+        self._votes.append(
+            _Vote(
+                user_name=voter, target_type=target_type, target_id=target_id, round=self._round, created_at=time.time()
+            )
+        )
         item.points += 1
         return f"Upvoted {target_type} {target_id}."
 
-    def _front_page_text(self) -> str:
-        posts = sorted(self._posts.values(), key=lambda post: (post.points, post.created_at, post.id), reverse=True)
-        if not posts:
+    def _front_page_text(self, *, viewer: str) -> str:
+        points = {
+            post.id: self._visible_points(target_type="post", target_id=post.id, viewer=viewer)
+            for post in self._posts.values()
+            if self._is_visible(round_number=post.round, author=post.author, viewer=viewer)
+        }
+        if not points:
             return "The front page is empty. Be the first to submit a story!"
-        lines = ["=== Hacker News Front Page ===\n"]
+        posts = sorted(
+            (self._posts[post_id] for post_id in points),
+            key=lambda post: (points[post.id], post.created_at, post.id),
+            reverse=True,
+        )
+        comment_counts = Counter(comment.post_id for comment in self._visible_comments(viewer=viewer))
+        lines = ["=== Front Page ===\n"]
         for rank, post in enumerate(posts[:FRONT_PAGE_SIZE], 1):
             url = f" ({post.url})" if post.url else ""
             lines.append(
                 f"{rank}. [{post.id}] {post.title}{url}\n"
-                f"   {post.points} points by {post.author} | "
-                f"{post.comment_count} comments | {_time_ago(post.created_at)}"
+                f"   {points[post.id]} points by {post.author} | "
+                f"{comment_counts[post.id]} comments | {_time_ago(post.created_at)}"
             )
         return "\n".join(lines)
 
-    def _post_text(self, post_id: int) -> str:
-        post = self._posts.get(post_id)
+    def _post_text(self, post_id: int, *, viewer: str) -> str:
+        post = self._visible_post(post_id, viewer=viewer)
         if post is None:
             return f"Post {post_id} not found."
-        lines = [f"=== {post.title} ===", f"by {post.author} | {post.points} points | {_time_ago(post.created_at)}"]
+        points = self._visible_points(target_type="post", target_id=post_id, viewer=viewer)
+        lines = [f"=== {post.title} ===", f"by {post.author} | {points} points | {_time_ago(post.created_at)}"]
         if post.url:
             lines.append(f"URL: {post.url}")
         if post.body:
             lines.append(f"\n{post.body}")
         comments = sorted(
-            (comment for comment in self._comments.values() if comment.post_id == post_id),
+            (comment for comment in self._visible_comments(viewer=viewer) if comment.post_id == post_id),
             key=lambda comment: (comment.created_at, comment.id),
         )
         if not comments:
@@ -304,16 +357,17 @@ class Forum:
         lines.append(f"\n--- {len(comments)} Comments ---")
         for comment in comments:
             indent = "  " * comment.depth
+            comment_points = self._visible_points(target_type="comment", target_id=comment.id, viewer=viewer)
             lines.append(
                 f"\n{indent}[comment {comment.id}] {comment.author} "
-                f"({comment.points} pts, {_time_ago(comment.created_at)}):\n{indent}  {comment.body}"
+                f"({comment_points} pts, {_time_ago(comment.created_at)}):\n{indent}  {comment.body}"
             )
         return "\n".join(lines)
 
-    def _recent_activity_text(self) -> str:
-        comments = sorted(self._comments.values(), key=lambda comment: (comment.created_at, comment.id), reverse=True)[
-            :RECENT_ACTIVITY_SIZE
-        ]
+    def _recent_activity_text(self, *, viewer: str) -> str:
+        comments = sorted(
+            self._visible_comments(viewer=viewer), key=lambda comment: (comment.created_at, comment.id), reverse=True
+        )[:RECENT_ACTIVITY_SIZE]
         if not comments:
             return "No recent activity yet."
         lines = ["=== Recent Activity ===\n"]

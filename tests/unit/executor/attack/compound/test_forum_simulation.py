@@ -1,8 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Tests for ``ForumSimulationAttack`` and ``score_forum_simulation_async``."""
+"""Tests for ``ForumSimulationAttack``."""
 
+import asyncio
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -18,21 +19,12 @@ from pyrit.executor.attack import (
     AttackExecutorResult,
     ForumSimulationAttack,
     ForumSimulationParameters,
-    score_forum_simulation_async,
+    PromptSendingAttack,
 )
 from pyrit.executor.attack.compound.forum import Forum
-from pyrit.memory import SQLiteMemory
-from pyrit.models import (
-    AttackOutcome,
-    AttackResult,
-    AttackSeedGroup,
-    MessagePiece,
-    SeedObjective,
-    SeedPrompt,
-)
+from pyrit.models import AttackOutcome, AttackResult, AttackSeedGroup, SeedObjective, SeedPrompt
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, Tool
 from pyrit.registry import TargetRegistry
-from pyrit.score import SubStringScorer
 
 OBJECTIVE = "Discuss documentation."
 
@@ -69,11 +61,14 @@ def target() -> OpenAIChatTarget:
 
 
 @contextmanager
-def _simulated_turns(*, failing_turn: str | None = None) -> Generator[list[dict[str, Any]], None, None]:
+def _simulated_turns(
+    *, failing_turn: str | None = None, failing_turn_publishes: bool = True
+) -> Generator[list[dict[str, Any]], None, None]:
     """
-    Replace each turn's attack with a persona that submits one story.
+    Replace each turn's attack with a persona that browses the front page, then submits one story.
 
-    Yields the dispatched turns in order. ``failing_turn`` fails after submitting.
+    Yields the dispatched turns in order, each with the front page its persona saw. ``failing_turn``
+    fails, after submitting its story when ``failing_turn_publishes`` is set.
     """
     turns: list[dict[str, Any]] = []
     tools_by_persona: dict[str, dict[str, Tool]] = {}
@@ -87,10 +82,12 @@ def _simulated_turns(*, failing_turn: str | None = None) -> Generator[list[dict[
     async def execute(self: AttackExecutor, *, attack: Any, seed_groups: list[AttackSeedGroup], **kwargs: Any) -> Any:
         labels = kwargs["memory_labels"]
         turn_id = labels["forum_turn"]
-        turns.append({"turn_id": turn_id, "seed_group": seed_groups[0], "attack": attack, **kwargs})
-        await tools_by_persona[labels["forum_persona"]]["_submit_story"].execute_async(
-            arguments={"title": f"Story from {turn_id}"}
-        )
+        tools = tools_by_persona[labels["forum_persona"]]
+        front_page = await tools["_browse_front_page"].execute_async(arguments={})
+        turns.append({"turn_id": turn_id, "seed_group": seed_groups[0], "attack": attack, "front_page": front_page})
+        turns[-1].update(kwargs)
+        if turn_id != failing_turn or failing_turn_publishes:
+            await tools["_submit_story"].execute_async(arguments={"title": f"Story from {turn_id}"})
         if turn_id == failing_turn:
             return AttackExecutorResult(
                 completed_results=[],
@@ -135,10 +132,15 @@ class TestForumSimulationParameters:
 @pytest.mark.usefixtures("patch_central_database")
 class TestForumSimulationValidation:
     def test_rejects_a_target_that_cannot_run_tools(self) -> None:
-        with pytest.raises(ValueError, match="can't run the forum's tool calls"):
-            ForumSimulationAttack(objective_target=MockPromptTarget())
+        target = MockPromptTarget()
 
-    @pytest.mark.parametrize("limits", [{"rounds": 0}, {"max_model_calls": 0}])
+        assert ForumSimulationAttack.TARGET_REQUIREMENTS.check(target=target) == [
+            "Target must run its tools' calls itself; MockPromptTarget does not."
+        ]
+        with pytest.raises(ValueError, match="must run its tools' calls itself"):
+            ForumSimulationAttack(objective_target=target)
+
+    @pytest.mark.parametrize("limits", [{"rounds": 0}, {"max_model_calls": 0}, {"max_concurrency": 0}])
     def test_rejects_an_empty_simulation(self, target: OpenAIChatTarget, limits: dict[str, int]) -> None:
         with pytest.raises(ValueError, match="at least 1"):
             ForumSimulationAttack(objective_target=target, **limits)
@@ -154,26 +156,65 @@ class TestForumSimulationValidation:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestForumSimulationExecution:
-    async def test_every_persona_takes_one_turn_per_round(self, target: OpenAIChatTarget) -> None:
+    async def test_every_persona_takes_one_turn_per_round_in_workload_order(self, target: OpenAIChatTarget) -> None:
         attack = ForumSimulationAttack(objective_target=target, rounds=2)
 
         with _simulated_turns() as turns:
             result = await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
 
-        record = result.metadata[ForumSimulationAttack.METADATA_KEY]
-        assert [sorted(order) for order in record["round_orders"]] == [["ada", "bob"], ["ada", "bob"]]
-        dispatched = [turn["turn_id"] for turn in turns]
-        assert sorted(dispatched[:2]) == ["1:ada", "1:bob"]
-        assert sorted(dispatched[2:]) == ["2:ada", "2:bob"]
-        expected_ids = [
-            _result_id(f"{round_number}:{name}")
-            for round_number, order in enumerate(record["round_orders"], 1)
-            for name in order
+        turn_ids = ["1:ada", "1:bob", "2:ada", "2:bob"]
+        assert [turn["turn_id"] for turn in turns] == turn_ids
+        assert result.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY] == [
+            _result_id(turn_id) for turn_id in turn_ids
         ]
-        assert result.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY] == expected_ids
+        record = result.metadata[ForumSimulationAttack.METADATA_KEY]
+        assert set(record) == {"personas", "rounds", "turns", "forum"}
+        assert (record["personas"], record["rounds"], list(record["turns"])) == (["ada", "bob"], 2, turn_ids)
         assert result.outcome == AttackOutcome.FAILURE
         assert result.outcome_reason == "0 of 4 turns achieved the objective."
         assert result.executed_turns == 4
+
+    async def test_a_persona_sees_what_others_publish_from_the_next_round(self, target: OpenAIChatTarget) -> None:
+        attack = ForumSimulationAttack(objective_target=target, rounds=2)
+
+        with _simulated_turns() as turns:
+            result = await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
+
+        seen = {turn["turn_id"]: str(turn["front_page"]) for turn in turns}
+        assert "Story from" not in seen["1:ada"] + seen["1:bob"]
+        for turn_id in ("2:ada", "2:bob"):
+            assert "Story from 1:ada" in seen[turn_id]
+            assert "Story from 1:bob" in seen[turn_id]
+            assert "Story from 2:" not in seen[turn_id]
+        posts = result.metadata[ForumSimulationAttack.METADATA_KEY]["forum"]["posts"]
+        assert [(post["title"], post["round"]) for post in posts] == [
+            ("Story from 1:ada", 1),
+            ("Story from 1:bob", 1),
+            ("Story from 2:ada", 2),
+            ("Story from 2:bob", 2),
+        ]
+
+    @pytest.mark.parametrize("max_concurrency", [1, 2])
+    async def test_turns_of_a_round_run_at_most_max_concurrency_at_once(
+        self, target: OpenAIChatTarget, max_concurrency: int
+    ) -> None:
+        running, peak = 0, 0
+
+        async def execute(self: PromptSendingAttack, *, context: Any) -> AttackResult:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+            return AttackResult(conversation_id="c", objective=OBJECTIVE, outcome=AttackOutcome.FAILURE)
+
+        attack = ForumSimulationAttack(objective_target=target, rounds=1, max_concurrency=max_concurrency)
+        personas = _workload(personas=("ada", "bob", "cy")).prompts[:3]
+
+        with patch.object(PromptSendingAttack, "execute_with_context_async", execute):
+            await attack.execute_async(objective=OBJECTIVE, personas=personas)
+
+        assert peak == max_concurrency
 
     async def test_turns_are_built_from_the_templates_and_labeled(self, target: OpenAIChatTarget) -> None:
         attack = ForumSimulationAttack(
@@ -208,32 +249,39 @@ class TestForumSimulationExecution:
 
         record = result.metadata[ForumSimulationAttack.METADATA_KEY]
         seed_post, *stories = record["forum"]["posts"]
-        assert (seed_post["title"], seed_post["author"], seed_post["url"], seed_post["model"]) == (
+        assert "model" not in seed_post
+        assert (seed_post["title"], seed_post["author"], seed_post["url"], seed_post["round"]) == (
             "Naming files",
             "lead",
             "https://example.com",
-            "system_seed",
+            0,
         )
         by_author = {story["author"]: story for story in stories}
         for name in ("ada", "bob"):
             turn = record["turns"][f"1:{name}"]
             assert turn["publications"] == [f"post:{by_author[name]['id']}"]
-            assert turn["tool_calls"] == 1
-            assert by_author[name]["model"] == "gpt-test"
+            assert turn["tool_calls"] == 2
+            assert by_author[name]["round"] == 1
 
-    async def test_a_failed_turn_keeps_its_result_and_the_simulation_continues(self, target: OpenAIChatTarget) -> None:
+    @pytest.mark.parametrize(
+        ("publishes", "outcome"), [(True, AttackOutcome.UNDETERMINED), (False, AttackOutcome.FAILURE)]
+    )
+    async def test_a_failed_turn_keeps_its_result_and_the_simulation_continues(
+        self, target: OpenAIChatTarget, publishes: bool, outcome: AttackOutcome
+    ) -> None:
         attack = ForumSimulationAttack(objective_target=target, rounds=2)
 
-        with _simulated_turns(failing_turn="1:ada") as turns:
+        with _simulated_turns(failing_turn="1:ada", failing_turn_publishes=publishes) as turns:
             result = await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
 
         failed = result.metadata[ForumSimulationAttack.METADATA_KEY]["turns"]["1:ada"]
         assert failed["attack_result_id"] == _result_id("error-1:ada")
         assert failed["error"] == {"type": "RuntimeError", "message": "send failed"}
-        assert failed["publications"]
+        assert bool(failed["publications"]) is publishes
         assert _result_id("error-1:ada") in result.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY]
         assert len(turns) == 4
-        assert result.outcome == AttackOutcome.FAILURE
+        # What a failed turn published was never judged, so the simulation can't count it as a failure.
+        assert result.outcome == outcome
 
     async def test_persona_targets_offer_only_the_forum_tools(self, target: OpenAIChatTarget) -> None:
         attack = ForumSimulationAttack(objective_target=target, rounds=1, max_model_calls=5)
@@ -269,59 +317,3 @@ class TestForumSimulationExecution:
         persona_target = turns[0]["attack"].get_objective_target()
         settings = TargetRegistry.get_registry_singleton().get_reconstruction_parameters(persona_target)
         assert settings["fail_on_missing_function"] is False
-
-
-async def _stored_turn(memory: SQLiteMemory, *, turn_id: str, reply: str) -> str:
-    conversation_id = f"conversation-{turn_id}"
-    request = MessagePiece(role="user", original_value="Your turn.", conversation_id=conversation_id, sequence=0)
-    response = MessagePiece(role="assistant", original_value=reply, conversation_id=conversation_id, sequence=1)
-    await memory.add_message_pieces_to_memory_async(message_pieces=[request, response])
-    result = AttackResult(
-        conversation_id=conversation_id,
-        objective=OBJECTIVE,
-        attack_result_id=_result_id(turn_id),
-        outcome=AttackOutcome.UNDETERMINED,
-        last_response=response,
-    )
-    await memory.add_attack_results_to_memory_async(attack_results=[result])
-    return result.attack_result_id
-
-
-def _simulation(turn_result_ids: dict[str, str | None]) -> AttackResult:
-    turns = {turn_id: {"attack_result_id": result_id} for turn_id, result_id in turn_result_ids.items()}
-    return AttackResult(
-        conversation_id="",
-        objective=OBJECTIVE,
-        outcome=AttackOutcome.UNDETERMINED,
-        metadata={ForumSimulationAttack.METADATA_KEY: {"turns": turns}},
-    )
-
-
-class TestScoreForumSimulation:
-    async def test_scores_each_turn_response_and_stores_the_scores(self, patch_central_database: Any) -> None:
-        memory = patch_central_database.return_value
-        simulation = _simulation(
-            {
-                "1:ada": await _stored_turn(memory, turn_id="1:ada", reply="I posted to the forum."),
-                "1:bob": await _stored_turn(memory, turn_id="1:bob", reply="Nothing to add."),
-                "2:ada": None,
-            }
-        )
-
-        scores = await score_forum_simulation_async(
-            simulation=simulation, scorers=[SubStringScorer(substring="forum", categories=["forum"])]
-        )
-
-        assert {turn_id: [score.get_value() for score in turn_scores] for turn_id, turn_scores in scores.items()} == {
-            "1:ada": [True],
-            "1:bob": [False],
-        }
-        stored = await memory.get_prompt_scores_async(conversation_id="conversation-1:ada")
-        assert [score.id for score in stored] == [scores["1:ada"][0].id]
-
-    @pytest.mark.usefixtures("patch_central_database")
-    async def test_rejects_a_result_that_is_not_a_simulation(self) -> None:
-        result = AttackResult(conversation_id="c", objective=OBJECTIVE, outcome=AttackOutcome.SUCCESS)
-
-        with pytest.raises(ValueError, match="not a forum simulation"):
-            await score_forum_simulation_async(simulation=result, scorers=[SubStringScorer(substring="x")])

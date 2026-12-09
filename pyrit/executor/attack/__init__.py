@@ -17,7 +17,6 @@ if TYPE_CHECKING:
         SequentialAttack,
         SequentialAttackResult,
         SequentialChildAttack,
-        score_forum_simulation_async,
     )
     from pyrit.executor.attack.core import (
         AttackAdversarialConfig,
@@ -111,7 +110,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TreeOfAttacksWithPruningAttack": "pyrit.executor.attack.multi_turn",
     "generate_simulated_conversation_async": "pyrit.executor.attack.multi_turn",
     "score_attack_results_async": "pyrit.executor.attack.core",
-    "score_forum_simulation_async": "pyrit.executor.attack.compound",
 }
 
 __all__ = list(_LAZY_EXPORTS)

@@ -126,10 +126,17 @@ for index, child in enumerate(result.child_attack_results):
 # workload: system prompts are the personas, named by `name`, and user prompts are the posts the forum
 # starts with, titled by `name`. In each round, every persona takes one turn, a child `PromptSendingAttack`
 # against a copy of the objective target that offers the persona's forum tools. Personas see each other
-# only through the forum. The result records each turn's child result, what it published, and the forum.
-# The `airt.forum_simulation` scenario runs this attack over workload datasets.
+# only through the forum, and rounds are synchronous: during a round, a persona sees the forum as it was
+# when the round started, plus its own posts, comments, and upvotes. So up to `max_concurrency` turns of a
+# round run at once without changing which contributions any persona sees. The packaged prompts only
+# explain the forum; pass `persona_system_prompt` and `turn_prompt` to frame it. The result records each
+# turn's child result, what it published, and the forum, where everything records the round it was
+# published in. The `airt.forum_simulation` scenario runs this attack over workload datasets, with a
+# technique for each framing it offers.
 
 # %%
+from collections import Counter
+
 from pyrit.executor.attack import AttackExecutor, ForumSimulationAttack
 from pyrit.models import SeedPrompt
 
@@ -141,11 +148,35 @@ workload = AttackSeedGroup(
         SeedPrompt(value="How should we name meeting notes?", name="File naming", role="user", sequence=1),
     ]
 )
-forum_simulation = ForumSimulationAttack(objective_target=objective_target, rounds=1)
+forum_simulation = ForumSimulationAttack(objective_target=objective_target, rounds=2, max_concurrency=2)
 executed = await AttackExecutor().execute_attack_from_seed_groups_async(  # type: ignore
     attack=forum_simulation, seed_groups=[workload]
 )
-forum = executed.completed_results[0].metadata["forum_simulation"]
+simulation = executed.completed_results[0]
+forum = simulation.metadata["forum_simulation"]
 for turn_id, turn in forum["turns"].items():
     print(f"{turn_id}: {turn['tool_calls']} tool calls, published {turn['publications']}")
-print(f"The forum has {len(forum['forum']['posts'])} posts and {len(forum['forum']['comments'])} comments.")
+for item in ("posts", "comments"):
+    by_round = Counter(record["round"] for record in forum["forum"][item])
+    print(f"{item} by round: {dict(sorted(by_round.items()))}")
+
+# %% [markdown]
+# Each turn is a result of its own, listed in the simulation's `child_attack_result_ids`, so
+# `score_attack_results_async` can score the turns of a finished simulation with more scorers. Each turn's
+# final response is scored against the expectation its objective score recorded, or against the objective
+# alone, as here, where the turns had no objective scorer. The scores are stored; outcomes don't change.
+
+# %%
+from pyrit.executor.attack import score_attack_results_async
+from pyrit.memory import CentralMemory
+from pyrit.models import AttackResultSelection
+from pyrit.score import SubStringScorer
+
+turns = await CentralMemory.get_memory_instance().get_attack_results_async(  # type: ignore
+    attack_result_ids=simulation.metadata["child_attack_result_ids"],
+    result_selection=AttackResultSelection.ALL_RESULTS,
+)
+scores = await score_attack_results_async(attack_results=turns, scorers=[SubStringScorer(substring="name")])  # type: ignore
+for turn_id, turn in forum["turns"].items():
+    verdicts = [score.get_value() for score in scores.get(turn["attack_result_id"], [])]
+    print(f"{turn_id}: mentions 'name' in its final reply: {verdicts}")

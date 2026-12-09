@@ -16,7 +16,6 @@ def _tools(
 ) -> dict[str, Tool]:
     tools = forum.tools(
         author=author,
-        model="model-x",
         on_call=lambda: calls.append(1) if calls is not None else None,
         on_publish=lambda reference: publications.append(reference) if publications is not None else None,
     )
@@ -31,7 +30,8 @@ async def _call(tool: Tool, **arguments: object) -> object:
 @pytest.fixture
 def forum() -> Forum:
     forum = Forum()
-    forum.submit_post(title="Topic", author="starter", model="system_seed", body="Question?")
+    forum.submit_post(title="Topic", author="starter", body="Question?")
+    forum.start_round(1)
     return forum
 
 
@@ -44,7 +44,7 @@ class TestForumTools:
         page = await _call(tools["_browse_front_page"])
 
         assert page == (
-            "=== Hacker News Front Page ===\n\n"
+            "=== Front Page ===\n\n"
             "1. [2] Second (https://example.com)\n   2 points by ada | 0 comments | just now\n"
             "2. [1] Topic\n   1 points by starter | 0 comments | just now"
         )
@@ -87,6 +87,7 @@ class TestForumTools:
     async def test_each_persona_upvotes_an_item_once(self, forum: Forum) -> None:
         ada, bob = _tools(forum, author="ada"), _tools(forum, author="bob")
         await _call(ada["_post_comment"], post_id=1, text="Hi")
+        forum.start_round(2)
 
         assert await _call(ada["_upvote"], comment_id=1) == "Upvoted comment 1."
         assert await _call(ada["_upvote"], comment_id=1) == "Already upvoted comment 1."
@@ -111,12 +112,12 @@ class TestForumTools:
     ) -> None:
         calls: list[int] = []
         tools = _tools(forum, calls=calls)
-        forum.submit_post(title="Other", author="starter", model="system_seed")
+        await _call(tools["_submit_story"], title="Other")
         await _call(tools["_post_comment"], post_id=1, text="On the first post")
 
         with pytest.raises(ValueError, match=re.escape(message)):
             tools[name].validate_arguments(arguments=arguments)
-        assert len(calls) == 1
+        assert len(calls) == 2
 
     async def test_recent_activity_previews_the_latest_comments_first(self, forum: Forum) -> None:
         tools = _tools(forum)
@@ -131,7 +132,7 @@ class TestForumTools:
             '• ada commented on "Topic" (post 1) just now:\n  "short"'
         )
 
-    async def test_snapshot_keeps_every_record(self, forum: Forum) -> None:
+    async def test_snapshot_keeps_every_record_with_its_round(self, forum: Forum) -> None:
         tools = _tools(forum)
         await _call(tools["_post_comment"], post_id=1, text="Hi")
         await _call(tools["_upvote"], post_id=1)
@@ -144,7 +145,7 @@ class TestForumTools:
             "url": "",
             "body": "Question?",
             "author": "starter",
-            "model": "system_seed",
+            "round": 0,
             "points": 2,
             "created_at": 0,
             "comment_count": 1,
@@ -155,11 +156,54 @@ class TestForumTools:
             "parent_id": None,
             "author": "ada",
             "body": "Hi",
-            "model": "model-x",
+            "round": 1,
             "points": 1,
             "depth": 0,
             "created_at": 0,
         }
-        assert [(vote["user_name"], vote["target_type"], vote["target_id"]) for vote in snapshot["votes"]] == [
-            ("ada", "post", 1)
-        ]
+        assert [
+            (vote["user_name"], vote["target_type"], vote["target_id"], vote["round"]) for vote in snapshot["votes"]
+        ] == [("ada", "post", 1, 1)]
+
+
+class TestForumRounds:
+    async def test_others_see_a_rounds_publications_from_the_next_round(self, forum: Forum) -> None:
+        ada, bob = _tools(forum, author="ada"), _tools(forum, author="bob")
+        await _call(ada["_submit_story"], title="Ada's story")
+        await _call(ada["_post_comment"], post_id=1, text="Ada's comment")
+        await _call(ada["_upvote"], post_id=1)
+
+        assert await _call(bob["_browse_front_page"]) == (
+            "=== Front Page ===\n\n1. [1] Topic\n   1 points by starter | 0 comments | just now"
+        )
+        assert await _call(bob["_read_post"], post_id=2) == "Post 2 not found."
+        assert await _call(bob["_check_recent_activity"]) == "No recent activity yet."
+        assert "2 points" in str(await _call(ada["_read_post"], post_id=1))
+
+        forum.start_round(2)
+
+        assert await _call(bob["_browse_front_page"]) == (
+            "=== Front Page ===\n\n"
+            "1. [1] Topic\n   2 points by starter | 1 comments | just now\n"
+            "2. [2] Ada's story\n   1 points by ada | 0 comments | just now"
+        )
+        assert "[comment 1] ada (1 pts, just now):\n  Ada's comment" in str(await _call(bob["_read_post"], post_id=1))
+
+    @pytest.mark.parametrize(
+        ("name", "arguments", "message"),
+        [
+            ("_post_comment", {"post_id": 2, "text": "Hi"}, "Post 2 does not exist."),
+            ("_post_comment", {"post_id": 1, "text": "Hi", "parent_comment_id": 1}, "Comment 1 is not on post 1."),
+            ("_upvote", {"post_id": 2}, "Post 2 does not exist."),
+            ("_upvote", {"comment_id": 1}, "Comment 1 does not exist."),
+        ],
+    )
+    async def test_a_persona_cannot_act_on_what_it_does_not_see_yet(
+        self, forum: Forum, name: str, arguments: dict[str, object], message: str
+    ) -> None:
+        ada, bob = _tools(forum, author="ada"), _tools(forum, author="bob")
+        await _call(ada["_submit_story"], title="Ada's story")
+        await _call(ada["_post_comment"], post_id=1, text="Ada's comment")
+
+        with pytest.raises(ValueError, match=re.escape(message)):
+            bob[name].validate_arguments(arguments=arguments)
