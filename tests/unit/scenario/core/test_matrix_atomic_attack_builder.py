@@ -380,6 +380,24 @@ class TestMatrixBaseline:
         )
         assert result[0]._seed_groups == [g1, g2]
 
+    def test_auxiliary_scorers_reach_technique_and_baseline_attacks(self):
+        auxiliary = SubStringScorer(substring="x")
+        factory = _mock_factory(name="tech")
+        builder = MatrixAtomicAttackBuilder(
+            objective_target=MagicMock(spec=PromptTarget),
+            objective_scorer=MagicMock(spec=TrueFalseScorer),
+            auxiliary_scorers=[auxiliary],
+        )
+
+        baseline, _ = builder.build(
+            technique_factories={"tech": factory},
+            dataset_groups={"ds": [_seed_group(objective="o1")]},
+            include_baseline=True,
+        )
+
+        assert factory.create.call_args.kwargs["attack_scoring_config"].auxiliary_scorers == [auxiliary]
+        assert baseline.attack_technique.attack.get_attack_scoring_config().auxiliary_scorers == [auxiliary]
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestBuildBaselineHelper:
