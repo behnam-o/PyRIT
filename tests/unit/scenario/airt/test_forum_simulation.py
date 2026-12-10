@@ -135,9 +135,9 @@ class TestForumSimulationDataset:
 class TestForumSimulationScenario:
     @pytest.mark.usefixtures("technique_registry")
     async def test_crosses_workload_datasets_with_the_selected_framings(self, target: OpenAIChatTarget) -> None:
-        scorer, auxiliary = SubStringScorer(substring="docs"), SubStringScorer(substring="files")
+        scorer = SubStringScorer(substring="docs")
         workloads = [_workload("naming"), _workload("reviews")]
-        scenario = ForumSimulation(objective_scorer=scorer, auxiliary_scorers=[auxiliary])
+        scenario = ForumSimulation(objective_scorer=scorer)
         scenario.set_params_from_args(args={"rounds": 3, "max_model_calls": 5, "max_concurrency": 2})
 
         attacks = await scenario._build_atomic_attacks_async(
@@ -152,8 +152,7 @@ class TestForumSimulationScenario:
             simulation = attack.attack_technique.attack
             assert isinstance(simulation, ForumSimulationAttack)
             assert attack.seed_groups == workloads
-            scoring = simulation.get_attack_scoring_config()
-            assert (scoring.objective_scorer, scoring.auxiliary_scorers) == (scorer, [auxiliary])
+            assert simulation.get_attack_scoring_config().objective_scorer == scorer
             params = simulation.get_identifier().params
             assert (params["rounds"], params["max_model_calls"], simulation._max_concurrency) == (3, 5, 2)
         debate = attacks[1].attack_technique.attack.get_identifier().params

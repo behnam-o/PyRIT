@@ -145,7 +145,6 @@ def build_baseline_atomic_attack(
     atomic_attack_name: str = "baseline",
     display_group: str | None = None,
     objective_scorer_selection: ScorerSelection | None = None,
-    auxiliary_scorers: Sequence[Scorer] | None = None,
 ) -> AtomicAttack:
     """
     Build a baseline ``AtomicAttack`` that sends each objective unmodified.
@@ -167,17 +166,13 @@ def build_baseline_atomic_attack(
             with that population.
         objective_scorer_selection (ScorerSelection | None): The pool selection of the attack
             population this baseline compares against, for pool runs.
-        auxiliary_scorers (Sequence[Scorer] | None): Scorers whose results are recorded on each
-            baseline result without deciding its outcome. Defaults to None.
 
     Returns:
         AtomicAttack: The baseline atomic attack.
     """
     attack = PromptSendingAttack(
         objective_target=objective_target,
-        attack_scoring_config=AttackScoringConfig(
-            objective_scorer=cast("TrueFalseScorer", objective_scorer), auxiliary_scorers=list(auxiliary_scorers or [])
-        ),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=cast("TrueFalseScorer", objective_scorer)),
     )
     return AtomicAttack(
         atomic_attack_name=atomic_attack_name,
@@ -199,7 +194,6 @@ def build_baseline_atomic_attacks(
     memory_labels: dict[str, str] | None = None,
     name: str = "baseline",
     objective_scorer_selection: ScorerSelection | None = None,
-    auxiliary_scorers: Sequence[Scorer] | None = None,
 ) -> list[AtomicAttack]:
     """
     Build baseline units without collapsing repeated objectives.
@@ -212,8 +206,6 @@ def build_baseline_atomic_attacks(
         name (str): Base name for the units. Defaults to ``"baseline"``.
         objective_scorer_selection (ScorerSelection | None): The pool selection this baseline
             shares with its attack population, for pool runs.
-        auxiliary_scorers (Sequence[Scorer] | None): Scorers whose results are recorded on each
-            baseline result without deciding its outcome. Defaults to None.
 
     Returns:
         list[AtomicAttack]: One batch or independently named groups with a shared display group.
@@ -234,7 +226,6 @@ def build_baseline_atomic_attacks(
             ),
             display_group=name if repeated else None,
             objective_scorer_selection=objective_scorer_selection,
-            auxiliary_scorers=auxiliary_scorers,
         )
         for population in populations
     ]
@@ -274,7 +265,6 @@ def build_matrix_atomic_attacks(
     technique_converters: dict[str, list[Converter]] | None = None,
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
     scorer_requirements: ScorerRequirements | None = None,
-    auxiliary_scorers: Sequence[Scorer] | None = None,
 ) -> list[AtomicAttack]:
     """
     Build a matrix-shaped scenario's atomic attacks from its resolved context in one call.
@@ -308,8 +298,6 @@ def build_matrix_atomic_attacks(
             can offer techniques without registering them globally.
         scorer_requirements (ScorerRequirements | None): What the scenario and its resolved run
             configuration require from the objective scorer. Dataset sources add their own.
-        auxiliary_scorers (Sequence[Scorer] | None): Scorers whose results are recorded on every
-            produced atomic attack's results, the baseline's included, without deciding outcomes.
 
     Returns:
         list[AtomicAttack]: The generated atomic attacks, baseline first when
@@ -321,7 +309,6 @@ def build_matrix_atomic_attacks(
         memory_labels=context.memory_labels,
         incompatible_technique_policy=context.incompatible_technique_policy,
         scorer_requirements=scorer_requirements,
-        auxiliary_scorers=auxiliary_scorers,
     )
     return builder.build(
         technique_factories=resolve_technique_factories(context=context, extra_factories=extra_factories),
@@ -367,7 +354,6 @@ class MatrixAtomicAttackBuilder:
         memory_labels: dict[str, str] | None = None,
         incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
         scorer_requirements: ScorerRequirements | None = None,
-        auxiliary_scorers: Sequence[Scorer] | None = None,
     ) -> None:
         """
         Initialize the builder with inputs shared across every atomic attack it produces.
@@ -385,8 +371,6 @@ class MatrixAtomicAttackBuilder:
                 for known technique or scorer incompatibility. Other construction errors propagate.
             scorer_requirements (ScorerRequirements | None): What the scenario and resolved run
                 configuration require from the objective scorer.
-            auxiliary_scorers (Sequence[Scorer] | None): Scorers whose results are recorded on every
-                produced atomic attack's results, the baseline's included, without deciding outcomes.
 
         Raises:
             TypeError: If ``scorer_requirements`` is not ``ScorerRequirements`` or None.
@@ -398,7 +382,6 @@ class MatrixAtomicAttackBuilder:
         self._memory_labels = memory_labels or {}
         self._incompatible_technique_policy = incompatible_technique_policy
         self._scorer_requirements = scorer_requirements
-        self._auxiliary_scorers = list(auxiliary_scorers or [])
         self._is_pool = isinstance(objective_scorer, CompatibleScorers)
         # A single true/false scorer is checked as a one-candidate pool. Other scorer types
         # keep the legacy path, where execution validates them.
@@ -558,9 +541,7 @@ class MatrixAtomicAttackBuilder:
                         compatible_groups,
                         selection.scorer,
                         pool_selection,
-                        AttackScoringConfig(
-                            objective_scorer=selection.scorer, auxiliary_scorers=list(self._auxiliary_scorers)
-                        ),
+                        AttackScoringConfig(objective_scorer=selection.scorer),
                     )
                 else:
                     legacy_scorer = cast("TrueFalseScorer", self._objective_scorer)
@@ -568,9 +549,7 @@ class MatrixAtomicAttackBuilder:
                         compatible_groups,
                         legacy_scorer,
                         None,
-                        AttackScoringConfig(
-                            objective_scorer=legacy_scorer, auxiliary_scorers=list(self._auxiliary_scorers)
-                        ),
+                        AttackScoringConfig(objective_scorer=legacy_scorer),
                     )
             for target_name, target_instance in target_axis:
                 for dataset_name, (compatible_groups, objective_scorer, selected, scoring_config) in cells.items():
@@ -624,7 +603,6 @@ class MatrixAtomicAttackBuilder:
                     objective_scorer=self._objective_scorer,
                     seed_groups=all_seed_groups,
                     memory_labels=self._memory_labels,
-                    auxiliary_scorers=self._auxiliary_scorers,
                 )
             atomic_attacks = [*baselines, *atomic_attacks]
 
@@ -743,7 +721,6 @@ class MatrixAtomicAttackBuilder:
                         memory_labels=self._memory_labels,
                         name=baseline_name,
                         objective_scorer_selection=selection,
-                        auxiliary_scorers=self._auxiliary_scorers,
                     )
                 )
         return baselines

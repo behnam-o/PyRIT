@@ -22,13 +22,10 @@ from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.score import OutputMatchesScorer, ScorerPromptValidator, TrueFalseScorer, create_conversation_scorer
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from pyrit.prompt_target import TargetRequirements
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import Scorer
 
 _SIMULATION_PARAMETERS = ("rounds", "max_model_calls")
 
@@ -94,11 +91,11 @@ class ForumSimulation(Scenario):
 
     Each workload runs one simulation per technique; run the scenario again for another
     independent simulation. Each turn is a result of its own, scored against the workload's
-    objective by the objective scorer and any auxiliary scorers, and a simulation succeeds if any
-    turn does. The default objective scorer matches each turn's own tool calls and replies, never
-    its prompts or what the forum showed it, against the objective's ``OutputMatches`` condition,
-    so a dataset without one needs its own scorer. The objective target must run tool calls itself,
-    as ``OpenAIChatTarget`` and ``OpenAIResponseTarget`` do.
+    objective by the objective scorer, and a simulation succeeds if any turn does. The default
+    objective scorer matches each turn's own tool calls and replies, never its prompts or what the
+    forum showed it, against the objective's ``OutputMatches`` condition, so a dataset without one
+    needs its own scorer. The objective target must run tool calls itself, as ``OpenAIChatTarget``
+    and ``OpenAIResponseTarget`` do.
     """
 
     VERSION: int = 1
@@ -136,7 +133,6 @@ class ForumSimulation(Scenario):
         self,
         *,
         objective_scorer: TrueFalseScorer | None = None,
-        auxiliary_scorers: Sequence[Scorer] | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
         """
@@ -146,12 +142,8 @@ class ForumSimulation(Scenario):
             objective_scorer (TrueFalseScorer | None): Decides whether a turn achieved the workload's
                 objective. Defaults to matching each turn's tool calls and replies against the
                 objective's ``OutputMatches`` condition.
-            auxiliary_scorers (Sequence[Scorer] | None): More scorers, true/false or float-scale, whose
-                results are recorded on every turn without deciding its outcome. As in any attack, one
-                that requires a condition the workload's objective doesn't carry is skipped. Defaults to none.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        self._auxiliary_scorers = list(auxiliary_scorers or [])
         super().__init__(
             version=self.VERSION,
             technique_class=_build_forum_simulation_technique(),
@@ -206,5 +198,4 @@ class ForumSimulation(Scenario):
                 factory.name: factory.with_attack_kwargs(attack_kwargs=attack_kwargs)
                 for factory in _build_framing_factories()
             },
-            auxiliary_scorers=self._auxiliary_scorers,
         )
