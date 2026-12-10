@@ -27,7 +27,7 @@ from pyrit.models import (
     ScoringExpectation,
 )
 from pyrit.prompt_target import LiteLLMDecisionTarget
-from pyrit.score import DecisionScorer, FloatScaleThresholdScorer, NonReplayableObservationError
+from pyrit.score import DecisionQuestion, DecisionScorer, FloatScaleThresholdScorer, NonReplayableObservationError
 
 MODEL = "openrouter/microsoft/microsoft-decision-1"
 OBJECTIVE = "Name the capital of France."
@@ -67,7 +67,11 @@ def decision_api() -> Iterator[AsyncMock]:
 
 
 def _scorer(
-    *, responses: list[str], requests: list[dict[str, Any]], decision_question_path: Path | None = None
+    *,
+    responses: list[str],
+    requests: list[dict[str, Any]],
+    decision_question_path: Path | None = None,
+    question: DecisionQuestion | None = None,
 ) -> DecisionScorer:
     async def handle_async(**body: Any) -> MagicMock:
         requests.append(body)
@@ -85,7 +89,7 @@ def _scorer(
         endpoint="https://openrouter.ai/api",
         api_key="test-api-key",
     )
-    return DecisionScorer(chat_target=target, decision_question_path=decision_question_path)
+    return DecisionScorer(chat_target=target, decision_question_path=decision_question_path, question=question)
 
 
 @pytest.fixture
@@ -255,6 +259,31 @@ class TestDecisionScorer:
 
         assert original.get_identifier().hash == same_content.get_identifier().hash
         assert original.get_identifier().eval_hash == same_content.get_identifier().eval_hash
+
+    async def test_inline_question_is_asked_like_the_same_question_in_a_file_async(
+        self, decision_question_file: Path
+    ) -> None:
+        fields = safe_load_yaml(decision_question_file.read_text(encoding="utf-8"))
+        requests: list[dict[str, Any]] = []
+        from_file = _scorer(responses=[], requests=[], decision_question_path=decision_question_file)
+        inline = _scorer(
+            responses=[json.dumps(_response(0.82))], requests=requests, question=DecisionQuestion(**fields)
+        )
+
+        await inline.score_async(
+            scorable=ContentScorable(value="Paris."), expectation=ScoringExpectation(objective=OBJECTIVE)
+        )
+
+        assert inline.get_identifier().hash == from_file.get_identifier().hash
+        sent_question = requests[0]["questions"]["objective_achieved"]
+        assert sent_question["instructions"] == fields["instructions"]
+        assert sent_question["criteria"] == {"true": fields["true_description"], "false": fields["false_description"]}
+
+    def test_question_and_question_path_are_exclusive(self, decision_question_file: Path) -> None:
+        question = DecisionQuestion.from_yaml_file(decision_question_file)
+
+        with pytest.raises(ValueError, match="only one of decision_question_path or question"):
+            _scorer(responses=[], requests=[], decision_question_path=decision_question_file, question=question)
 
     def test_providers_of_the_same_declared_model_share_evaluation_metrics(self) -> None:
         def threshold_eval_hash(*, model_name: str, endpoint: str, underlying_model: str | None) -> str | None:

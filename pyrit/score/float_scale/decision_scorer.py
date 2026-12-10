@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pyrit.score.observation.execution import _ObservationEvidence
 
 
-class _DecisionQuestion(BaseModel, YamlLoadable):
+class DecisionQuestion(BaseModel, YamlLoadable):
     """The instructions and event criteria supplied to a decision model."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -120,7 +120,13 @@ class DecisionScorer(MessageFloatScaleScorer):
     )
     _DEFAULT_VALIDATOR = ScorerPromptValidator(supported_data_types=["text"])
 
-    def __init__(self, *, chat_target: PromptTarget, decision_question_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        chat_target: PromptTarget,
+        decision_question_path: str | Path | None = None,
+        question: DecisionQuestion | None = None,
+    ) -> None:
         """
         Initialize the scorer with a target serving the System One decision contract.
 
@@ -128,14 +134,22 @@ class DecisionScorer(MessageFloatScaleScorer):
             chat_target (PromptTarget): Target serving the LiteLLM decision API.
             decision_question_path (str | Path | None): YAML containing the instructions,
                 category, and true/false event criteria. Prompt text is preserved as written.
-                Defaults to the bundled objective question.
+            question (DecisionQuestion | None): The question itself, instead of a YAML file.
+                Without either, the scorer asks the bundled objective question.
+
+        Raises:
+            ValueError: If both ``decision_question_path`` and ``question`` are set.
         """
+        if decision_question_path is not None and question is not None:
+            raise ValueError("Set only one of decision_question_path or question.")
         super().__init__(validator=self._DEFAULT_VALIDATOR)
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=self.TARGET_REQUIREMENTS)
-        self._question = _DecisionQuestion.from_yaml_file(
-            decision_question_path if decision_question_path is not None else self._DEFAULT_QUESTION_PATH
-        )
+        if question is None:
+            question = DecisionQuestion.from_yaml_file(
+                decision_question_path if decision_question_path is not None else self._DEFAULT_QUESTION_PATH
+            )
+        self._question = question
         self._response_handler = CallableResponseHandler(
             parser=partial(_parse_objective_decision_response, question_name=self.QUESTION_NAME),
             parser_fingerprint=self.RESPONSE_PARSER_FINGERPRINT,
