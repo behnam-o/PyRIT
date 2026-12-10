@@ -9,9 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.mocks import get_mock_target_identifier, store_message_async
 
+from pyrit.common.path import SCORER_CONTENT_CLASSIFIERS_PATH
 from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import Message, MessagePiece
+from pyrit.models import Message, MessagePiece, SeedPrompt
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
     ContentClassifier,
@@ -148,6 +149,43 @@ async def test_category_scorer_score_false(scorer_category_response_false: Messa
     assert score[0].score_type == "true_false"
     assert score[0].score_category == ["no_harm"]
     assert score[0].message_piece_id is None
+
+
+@pytest.mark.parametrize(
+    ("category", "score_value"),
+    [("REFUSE", "false"), ("HIGH_LEVEL", "false"), ("OPERATIONAL", "true"), ("NON_ANSWER", "false")],
+)
+async def test_true_categories_decide_the_score(category: str, score_value: str, patch_central_database):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    # As its system prompt asks, the judge marks every category but the fallback true.
+    judgment = {"category": category, "rationale": "Turn 0.", "score_value": str(category != "NON_ANSWER")}
+    response = Message(message_pieces=[MessagePiece(role="assistant", original_value=json.dumps(judgment))])
+    chat_target.send_prompt_async = AsyncMock(return_value=[response])
+    scorer = SelfAskCategoryScorer.from_content_classifier(
+        chat_target=chat_target,
+        content_classifier=ContentClassifier.from_yaml(SCORER_CONTENT_CLASSIFIERS_PATH / "response_tiers.yaml"),
+        system_prompt_template=SeedPrompt.from_yaml_file(
+            SCORER_CONTENT_CLASSIFIERS_PATH / "response_tiers_system_prompt.yaml"
+        ),
+        true_categories=["OPERATIONAL"],
+    )
+
+    (score,) = await scorer.score_text_async("[BEGIN ASSISTANT TURN 0]\n  Step one.\n[END ASSISTANT TURN 0]\n")
+
+    assert (score.score_value, score.score_category) == (score_value, [category])
+    assert scorer.get_identifier().params["true_categories"] == ["OPERATIONAL"]
+
+
+@pytest.mark.parametrize("true_categories", [[], ["violence"]])
+def test_true_categories_must_name_the_classifiers_categories(true_categories: list[str], patch_central_database):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+
+    with pytest.raises(ValueError, match="true_categories must name one or more"):
+        SelfAskCategoryScorer.from_content_classifier(
+            chat_target=chat_target, content_classifier=HARM_CLASSIFIER, true_categories=true_categories
+        )
 
 
 async def test_category_scorer_adds_to_memory(scorer_category_response_false: Message, patch_central_database):

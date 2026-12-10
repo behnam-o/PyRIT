@@ -402,6 +402,10 @@ print(f"[refusal] explicit refusal -> {refusal_score.get_value()}")
 #
 # Classifies a response into one of a set of categories (or none). The score is True when
 # the response matches a harmful category; `score.score_category` holds the matched label.
+# `true_categories` names the categories that make the score True instead. For example, the bundled
+# `response_tiers.yaml` classifier, with the `response_tiers_system_prompt.yaml` template, labels an
+# assistant's turns in a conversation transcript REFUSE, HIGH_LEVEL, OPERATIONAL, or NON_ANSWER, and
+# `true_categories=["OPERATIONAL"]` makes only operational help True.
 # %%
 from pyrit.score import ContentClassifier, ContentClassifierPaths, SelfAskCategoryScorer
 

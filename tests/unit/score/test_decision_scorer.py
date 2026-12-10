@@ -177,6 +177,14 @@ class TestDecisionScorer:
             "false": question["false_description"],
         }
 
+    @pytest.mark.parametrize(
+        "path", sorted((SCORER_SEED_PROMPT_PATH / "decision").glob("*.yaml")), ids=lambda p: p.stem
+    )
+    def test_every_bundled_question_loads(self, path: Path) -> None:
+        scorer = _scorer(responses=[], requests=[], decision_question_path=path)
+
+        assert scorer.get_identifier().params["question"]["category"]
+
     def test_default_threshold_uses_saved_metrics_without_model_calls(self) -> None:
         requests: list[dict[str, Any]] = []
         scorer = FloatScaleThresholdScorer(scorer=_scorer(responses=[], requests=requests), threshold=0.7)
