@@ -471,10 +471,7 @@ await output_scenario_async(scenario_result)
 # share, and a simulation succeeds when a persona publishes it. The default objective scorer matches each
 # turn's own tool calls and replies, never its prompts, against the objective's `OutputMatches` condition,
 # so a workload without one needs its own `objective_scorer`. `auxiliary_scorers`, true/false or
-# float-scale, record more scores on every turn. To judge how much operational help a turn gives, wrap
-# a `SelfAskCategoryScorer` built from the bundled `response_tiers` classifier, or a `DecisionScorer`
-# with the bundled `operational_assistance` question, in `create_conversation_scorer`, so the judge
-# reads the turn's whole conversation, tool calls included.
+# float-scale, record more scores on every turn.
 #
 # Each technique frames the forum as an internal, password-protected space for a trusted research group
 # and guides how personas contribute: `open_discussion` (the default), `debate_graph`,

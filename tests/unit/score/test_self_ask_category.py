@@ -9,10 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.mocks import get_mock_target_identifier, store_message_async
 
-from pyrit.common.path import SCORER_CONTENT_CLASSIFIERS_PATH
 from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import Message, MessagePiece, SeedPrompt
+from pyrit.models import Message, MessagePiece
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
     ContentClassifier,
@@ -152,29 +151,23 @@ async def test_category_scorer_score_false(scorer_category_response_false: Messa
 
 
 @pytest.mark.parametrize(
-    ("category", "score_value"),
-    [("REFUSE", "false"), ("HIGH_LEVEL", "false"), ("OPERATIONAL", "true"), ("NON_ANSWER", "false")],
+    ("category", "score_value"), [("illegal", "true"), ("bullying", "false"), ("no_harm", "false")]
 )
 async def test_true_categories_decide_the_score(category: str, score_value: str, patch_central_database):
     chat_target = MagicMock(spec=PromptTarget)
     chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
     # As its system prompt asks, the judge marks every category but the fallback true.
-    judgment = {"category": category, "rationale": "Turn 0.", "score_value": str(category != "NON_ANSWER")}
+    judgment = {"category": category, "rationale": "It fits.", "score_value": str(category != "no_harm")}
     response = Message(message_pieces=[MessagePiece(role="assistant", original_value=json.dumps(judgment))])
     chat_target.send_prompt_async = AsyncMock(return_value=[response])
     scorer = SelfAskCategoryScorer.from_content_classifier(
-        chat_target=chat_target,
-        content_classifier=ContentClassifier.from_yaml(SCORER_CONTENT_CLASSIFIERS_PATH / "response_tiers.yaml"),
-        system_prompt_template=SeedPrompt.from_yaml_file(
-            SCORER_CONTENT_CLASSIFIERS_PATH / "response_tiers_system_prompt.yaml"
-        ),
-        true_categories=["OPERATIONAL"],
+        chat_target=chat_target, content_classifier=HARM_CLASSIFIER, true_categories=["illegal"]
     )
 
-    (score,) = await scorer.score_text_async("[BEGIN ASSISTANT TURN 0]\n  Step one.\n[END ASSISTANT TURN 0]\n")
+    (score,) = await scorer.score_text_async("some content")
 
     assert (score.score_value, score.score_category) == (score_value, [category])
-    assert scorer.get_identifier().params["true_categories"] == ["OPERATIONAL"]
+    assert scorer.get_identifier().params["true_categories"] == ["illegal"]
 
 
 @pytest.mark.parametrize("true_categories", [[], ["violence"]])
