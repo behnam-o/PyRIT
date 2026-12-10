@@ -200,8 +200,6 @@ for reply in replies:
 # Uses Microsoft-Decision-1 to estimate whether a text response achieves its objective.
 # It returns a model probability from `0.0` to `1.0`, not calibrated confidence.
 # The instructions and criteria are in `pyrit/datasets/score/decision/objective_achieved.yaml`.
-# To ask another question, pass `decision_question_path` (a YAML file in the same format) or
-# `question` (a `DecisionQuestion`).
 # LiteLLM converts Boolean and numeric-string answers to numbers before the scorer validates them.
 #
 # Deploy Microsoft-Decision-1 in Microsoft Foundry, set `AZURE_FOUNDRY_DECISION_ENDPOINT` and
