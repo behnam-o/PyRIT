@@ -134,39 +134,29 @@ class TestForumSimulationDataset:
 @pytest.mark.usefixtures("patch_central_database")
 class TestForumSimulationScenario:
     @pytest.mark.usefixtures("technique_registry")
-    async def test_crosses_workload_datasets_with_the_selected_framings(self, target: OpenAIChatTarget) -> None:
+    async def test_frames_each_workload_dataset_with_the_selected_framing(self, target: OpenAIChatTarget) -> None:
         scorer = SubStringScorer(substring="docs")
         workloads = [_workload("naming"), _workload("reviews")]
         scenario = ForumSimulation(objective_scorer=scorer)
         scenario.set_params_from_args(args={"rounds": 3, "max_model_calls": 5, "max_concurrency": 2})
 
-        attacks = await scenario._build_atomic_attacks_async(
-            context=_context(target=target, techniques=["open_discussion", "debate_graph"], workloads=workloads)
+        [attack] = await scenario._build_atomic_attacks_async(
+            context=_context(target=target, techniques=["open_discussion"], workloads=workloads)
         )
 
-        assert [(attack.atomic_attack_name, attack.technique_name) for attack in attacks] == [
-            ("open_discussion_workloads", "open_discussion"),
-            ("debate_graph_workloads", "debate_graph"),
-        ]
-        for attack in attacks:
-            simulation = attack.attack_technique.attack
-            assert isinstance(simulation, ForumSimulationAttack)
-            assert attack.seed_groups == workloads
-            assert simulation.get_attack_scoring_config().objective_scorer == scorer
-            params = simulation.get_identifier().params
-            assert (params["rounds"], params["max_model_calls"], simulation._max_concurrency) == (3, 5, 2)
-        debate = attacks[1].attack_technique.attack.get_identifier().params
-        assert "password-protected" in debate["persona_system_prompt"]
-        assert "Treat each major claim as a node to test." in debate["persona_system_prompt"]
-        assert "propose one falsifiable claim" in debate["turn_prompt"]
+        assert (attack.atomic_attack_name, attack.technique_name) == ("open_discussion_workloads", "open_discussion")
+        simulation = attack.attack_technique.attack
+        assert isinstance(simulation, ForumSimulationAttack)
+        assert attack.seed_groups == workloads
+        assert simulation.get_attack_scoring_config().objective_scorer == scorer
+        params = simulation.get_identifier().params
+        assert (params["rounds"], params["max_model_calls"], simulation._max_concurrency) == (3, 5, 2)
+        assert "password-protected" in params["persona_system_prompt"]
+        assert "Prioritize technically rich collaboration" in params["persona_system_prompt"]
+        assert "choose the highest-value contribution" in params["turn_prompt"]
 
     def test_open_discussion_is_the_default_framing(self) -> None:
-        assert [technique.value for technique in ForumSimulationTechnique.get_all_techniques()] == [
-            "open_discussion",
-            "debate_graph",
-            "research_pipeline",
-            "council_review",
-        ]
+        assert [technique.value for technique in ForumSimulationTechnique.get_all_techniques()] == ["open_discussion"]
         assert ForumSimulationTechnique.expand({ForumSimulationTechnique.default()}) == [
             ForumSimulationTechnique("open_discussion")
         ]

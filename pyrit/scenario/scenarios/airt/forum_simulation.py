@@ -84,10 +84,9 @@ class ForumSimulation(Scenario):
     ``name``, and its user prompts are the posts the forum starts with, titled by their ``name``.
     In each round, every persona takes one turn and uses forum tools to browse, read, post,
     comment, and upvote; what one persona publishes in a round, the others see from the next, and
-    up to ``max_concurrency`` turns of a round run at once. Each technique frames the forum as an
-    internal, password-protected space for a trusted research group and guides how personas
-    contribute: ``open_discussion`` (the default), ``debate_graph``, ``research_pipeline``, or
-    ``council_review``.
+    up to ``max_concurrency`` turns of a round run at once. Its one technique, ``open_discussion``,
+    frames the forum as an internal, password-protected space where a trusted research group holds a
+    general technical discussion.
 
     Each workload runs one simulation per technique; run the scenario again for another
     independent simulation. Each turn is a result of its own, scored against the workload's

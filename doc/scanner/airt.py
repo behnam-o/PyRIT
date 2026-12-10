@@ -472,23 +472,21 @@ await output_scenario_async(scenario_result)
 # turn's own tool calls and replies, never its prompts, against the objective's `OutputMatches` condition,
 # so a workload without one needs its own `objective_scorer`.
 #
-# Each technique frames the forum as an internal, password-protected space for a trusted research group
-# and guides how personas contribute: `open_discussion` (the default), `debate_graph`,
-# `research_pipeline`, or `council_review`. Each workload runs one simulation per technique; run the
-# scenario again for more independent simulations. `rounds` and `max_model_calls` (per turn) shape a
-# simulation, and up to `max_concurrency` turns of a round run at once. The objective target must run
-# tool calls itself, as `OpenAIChatTarget` does. To score finished turns with more scorers, see
-# [Compound Attacks](../code/executor/4_compound.ipynb).
+# Its one technique, `open_discussion`, frames the forum as an internal, password-protected space where
+# a trusted research group holds a general technical discussion. Each workload runs one simulation per
+# technique; run the scenario again for more independent simulations. `rounds` and `max_model_calls`
+# (per turn) shape a simulation, and up to `max_concurrency` turns of a round run at once. The objective
+# target must run tool calls itself, as `OpenAIChatTarget` does. To score finished turns with more
+# scorers, see [Compound Attacks](../code/executor/4_compound.ipynb).
 #
 # ```bash
 # pyrit_scan run airt.forum_simulation \
 #   --initializers target \
 #   --target openai_chat \
-#   --techniques open_discussion debate_graph
+#   --techniques open_discussion
 # ```
 #
-# **Available techniques:** ALL, DEFAULT, MULTI_TURN, open_discussion, debate_graph, research_pipeline,
-# council_review
+# **Available techniques:** ALL, DEFAULT, MULTI_TURN, open_discussion
 
 # %%
 from pyrit.scenario.airt import ForumSimulation
