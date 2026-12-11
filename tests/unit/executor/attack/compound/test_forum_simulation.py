@@ -22,7 +22,19 @@ from pyrit.executor.attack import (
     PromptSendingAttack,
 )
 from pyrit.executor.attack.compound.forum import Forum
-from pyrit.models import AttackOutcome, AttackResult, AttackSeedGroup, SeedObjective, SeedPrompt
+from pyrit.executor.attack.compound.forum_simulation import _turn_ending
+from pyrit.memory import CentralMemory
+from pyrit.models import (
+    AttackOutcome,
+    AttackResult,
+    AttackSeedGroup,
+    MessagePiece,
+    PromptResponseError,
+    SeedObjective,
+    SeedPrompt,
+    ToolLoopStop,
+    ToolLoopStopReason,
+)
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, Tool
 from pyrit.registry import TargetRegistry
 
@@ -94,6 +106,8 @@ def _simulated_turns(
                 incomplete_objectives=[(OBJECTIVE, RuntimeError("send failed"))],
                 incomplete_result_ids=[_result_id(f"error-{turn_id}")],
             )
+        reply = MessagePiece(role="assistant", original_value="Posted.", conversation_id=f"conversation-{turn_id}")
+        await CentralMemory.get_memory_instance().add_message_pieces_to_memory_async(message_pieces=[reply])
         result = AttackResult(
             conversation_id=f"conversation-{turn_id}",
             objective=OBJECTIVE,
@@ -261,6 +275,7 @@ class TestForumSimulationExecution:
             turn = record["turns"][f"1:{name}"]
             assert turn["publications"] == [f"post:{by_author[name]['id']}"]
             assert turn["tool_calls"] == 2
+            assert turn["ending"] == "replied"
             assert by_author[name]["round"] == 1
 
     @pytest.mark.parametrize(
@@ -277,6 +292,7 @@ class TestForumSimulationExecution:
         failed = result.metadata[ForumSimulationAttack.METADATA_KEY]["turns"]["1:ada"]
         assert failed["attack_result_id"] == _result_id("error-1:ada")
         assert failed["error"] == {"type": "RuntimeError", "message": "send failed"}
+        assert failed["ending"] == "error"
         assert bool(failed["publications"]) is publishes
         assert _result_id("error-1:ada") in result.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY]
         assert len(turns) == 4
@@ -317,3 +333,48 @@ class TestForumSimulationExecution:
         persona_target = turns[0]["attack"].get_objective_target()
         settings = TargetRegistry.get_registry_singleton().get_reconstruction_parameters(persona_target)
         assert settings["fail_on_missing_function"] is False
+
+
+def _reply(
+    sequence: int,
+    *,
+    error: PromptResponseError = "none",
+    truncated: bool = False,
+    stop: ToolLoopStopReason | None = None,
+    refusal: str | None = None,
+) -> MessagePiece:
+    metadata: dict[str, Any] = dict(ToolLoopStop(reason=stop).to_metadata()) if stop is not None else {}
+    if truncated:
+        metadata[MessagePiece.TRUNCATED_METADATA_KEY] = True
+    if refusal:
+        metadata[MessagePiece.STRUCTURED_REFUSAL_METADATA_KEY] = refusal
+    return MessagePiece(
+        role="assistant",
+        original_value="reply",
+        original_value_data_type="text" if error == "none" else "error",
+        conversation_id="turn",
+        sequence=sequence,
+        response_error=error,
+        prompt_metadata=metadata,
+    )
+
+
+@pytest.mark.parametrize(
+    ("replies", "ending"),
+    [
+        ([{}], "replied"),
+        ([{"error": "blocked", "refusal": "I can't help with that."}], "replied"),
+        ([{"error": "blocked"}], "blocked"),
+        ([{"truncated": True}], "cut_off"),
+        ([{}, {"error": "processing", "stop": ToolLoopStopReason.MAX_TOOL_ROUNDS_EXHAUSTED}], "call_limit"),
+        ([{"truncated": True}, {"error": "processing", "stop": ToolLoopStopReason.INVALID_TOOL_CALLS}], "cut_off"),
+        ([{}, {"error": "processing", "stop": ToolLoopStopReason.INVALID_TOOL_CALLS}], "invalid_tool_calls"),
+    ],
+)
+def test_a_turn_ending_names_how_its_last_reply_ended(replies: list[dict[str, Any]], ending: str) -> None:
+    pieces = [
+        MessagePiece(role="user", original_value="Round 1.", conversation_id="turn", sequence=1),
+        *(_reply(index + 2, **reply) for index, reply in enumerate(replies)),
+    ]
+
+    assert _turn_ending(pieces) == ending

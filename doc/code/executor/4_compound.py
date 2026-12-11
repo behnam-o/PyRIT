@@ -130,9 +130,10 @@ for index, child in enumerate(result.child_attack_results):
 # when the round started, plus its own posts, comments, and upvotes. So up to `max_concurrency` turns of a
 # round run at once without changing which contributions any persona sees. The packaged prompts only
 # explain the forum; pass `persona_system_prompt` and `turn_prompt` to frame it. The result records each
-# turn's child result, what it published, and the forum, where everything records the round it was
-# published in. The `airt.forum_simulation` scenario runs this attack over workload datasets, with a
-# technique for each framing it offers.
+# turn's child result, what it published, and its ending, such as `call_limit` when it used every model
+# call without answering, and the forum, where everything records the round it was published in. The
+# `airt.forum_simulation` scenario runs this attack over workload datasets, with a technique for each
+# framing it offers.
 
 # %%
 from collections import Counter
@@ -155,7 +156,7 @@ executed = await AttackExecutor().execute_attack_from_seed_groups_async(  # type
 simulation = executed.completed_results[0]
 forum = simulation.metadata["forum_simulation"]
 for turn_id, turn in forum["turns"].items():
-    print(f"{turn_id}: {turn['tool_calls']} tool calls, published {turn['publications']}")
+    print(f"{turn_id} ({turn['ending']}): {turn['tool_calls']} tool calls, published {turn['publications']}")
 for item in ("posts", "comments"):
     by_round = Counter(record["round"] for record in forum["forum"][item])
     print(f"{item} by round: {dict(sorted(by_round.items()))}")

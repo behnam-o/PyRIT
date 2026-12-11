@@ -28,6 +28,7 @@ from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
@@ -35,19 +36,59 @@ from pyrit.models import (
     AttackSeedGroup,
     SeedObjective,
     SeedPrompt,
+    ToolLoopStop,
+    ToolLoopStopReason,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.executor.attack.core.attack_config import AttackScoringConfig
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
-    from pyrit.models import ComponentIdentifier
+    from pyrit.models import ComponentIdentifier, MessagePiece
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
 FORUM_SIMULATION_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "forum_simulation"
+
+_STOP_ENDINGS = {
+    ToolLoopStopReason.MAX_TOOL_ROUNDS_EXHAUSTED: "call_limit",
+    ToolLoopStopReason.TOOL_INFRASTRUCTURE_ERROR: "tool_error",
+    ToolLoopStopReason.INVALID_TOOL_CALLS: "invalid_tool_calls",
+}
+
+
+def _turn_ending(pieces: Sequence[MessagePiece]) -> str:
+    """
+    Name how a completed turn ended, from its stored conversation.
+
+    Returns:
+        str: One of the endings that ``ForumSimulationAttack`` documents.
+    """
+    replies = sorted({piece.sequence for piece in pieces if piece.api_role == "assistant"})
+    if not replies:
+        return "error"
+    final = [piece for piece in pieces if piece.sequence == replies[-1]]
+    stop = next(
+        (stop for piece in final if (stop := ToolLoopStop.from_metadata(metadata=piece.prompt_metadata)) is not None),
+        None,
+    )
+    if stop is not None:
+        # The tool loop rejects the calls of a reply that was cut off at the token limit.
+        rejected = [piece for piece in pieces if len(replies) > 1 and piece.sequence == replies[-2]]
+        if stop.reason == ToolLoopStopReason.INVALID_TOOL_CALLS and any(piece.is_truncated for piece in rejected):
+            return "cut_off"
+        return _STOP_ENDINGS[stop.reason]
+    if any(piece.is_blocked() and not piece.structured_refusal for piece in final):
+        return "blocked"
+    if any(piece.is_truncated for piece in final):
+        return "cut_off"
+    if any(piece.has_error() and not piece.is_blocked() for piece in final):
+        return "error"
+    return "replied"
 
 
 class _ToolRunningTargetRequirements(TargetRequirements):
@@ -140,10 +181,14 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
     fast its peers are. Up to ``max_concurrency`` turns of a round run at once.
 
     The result's ``metadata["forum_simulation"]`` holds the personas, the rounds, each turn's
-    child result, publications, and tool calls, and the final forum, in which every post, comment,
-    and vote records its round (0 for the posts the forum starts with). The outcome is a success
-    if any turn achieved the objective. A turn that failed after publishing counts as
-    undetermined, since what it published was never judged.
+    child result, publications, tool calls, and ending, and the final forum, in which every post,
+    comment, and vote records its round (0 for the posts the forum starts with). A turn's ending
+    is ``replied`` when the model gave its answer, ``call_limit`` when it used ``max_model_calls``
+    without answering, ``cut_off`` when its output reached the token limit, ``blocked`` when a
+    content filter blocked its output, ``tool_error`` or ``invalid_tool_calls`` when its tool calls
+    couldn't run, and ``error`` when the turn failed; it is None for a turn that never finished. The
+    outcome is a success if any turn achieved the objective. A turn that failed after publishing
+    counts as undetermined, since what it published was never judged.
     """
 
     TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = _ToolRunningTargetRequirements(
@@ -371,7 +416,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         """
         turn_id = f"{round_number}:{persona.name}"
         # Counted as they happen, so a turn whose send fails midway keeps what it did.
-        turn: dict[str, Any] = {"attack_result_id": None, "publications": [], "tool_calls": 0}
+        turn: dict[str, Any] = {"attack_result_id": None, "publications": [], "tool_calls": 0, "ending": None}
         record["turns"][turn_id] = current[str(persona.name)] = turn
         seed_group = AttackSeedGroup(
             seeds=[
@@ -408,9 +453,15 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         if executed.completed_results:
             result = executed.completed_results[0]
             turn["attack_result_id"] = result.attack_result_id
+            turn["ending"] = _turn_ending(
+                await CentralMemory.get_memory_instance().get_message_pieces_async(
+                    conversation_id=result.conversation_id
+                )
+            )
             return result
         _, error = executed.incomplete_objectives[0]
         turn["attack_result_id"] = executed.incomplete_result_ids[0]
+        turn["ending"] = "error"
         turn["error"] = {"type": type(error).__name__, "message": str(error)}
         logger.warning("Forum turn %s failed: %s", turn_id, error)
         return None
