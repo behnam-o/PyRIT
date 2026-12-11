@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.score import CompatibleScorers
 
 _SIMULATION_PARAMETERS = ("rounds", "max_model_calls")
 
@@ -93,10 +94,12 @@ class ForumSimulation(Scenario):
     objective by the objective scorer, and a simulation succeeds if any turn does. The default
     objective scorer matches each turn's own tool calls and replies, never its prompts or what the
     forum showed it, against the objective's ``OutputMatches`` condition, so a dataset without one
-    needs its own scorer. The objective target must run tool calls itself, as ``OpenAIChatTarget``
-    and ``OpenAIResponseTarget`` do.
+    needs another scorer. A ``CompatibleScorers`` pool judges each dataset with its first candidate
+    that accepts the dataset's objectives. The objective target must run tool calls itself, as
+    ``OpenAIChatTarget`` and ``OpenAIResponseTarget`` do.
     """
 
+    SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     VERSION: int = 1
     TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = ForumSimulationAttack.TARGET_REQUIREMENTS
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
@@ -131,16 +134,18 @@ class ForumSimulation(Scenario):
     def __init__(
         self,
         *,
-        objective_scorer: TrueFalseScorer | None = None,
+        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
         """
         Initialize the ForumSimulation scenario.
 
         Args:
-            objective_scorer (TrueFalseScorer | None): Decides whether a turn achieved the workload's
-                objective. Defaults to matching each turn's tool calls and replies against the
-                objective's ``OutputMatches`` condition.
+            objective_scorer (TrueFalseScorer | CompatibleScorers | None): Decides whether a turn
+                achieved the workload's objective. Defaults to matching each turn's tool calls and
+                replies against the objective's ``OutputMatches`` condition. Or a
+                ``CompatibleScorers`` pool, from which each dataset selects the first candidate that
+                meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
         super().__init__(
@@ -192,7 +197,8 @@ class ForumSimulation(Scenario):
         return await run_legacy_sync_async(
             build_matrix_atomic_attacks,
             context=context,
-            objective_scorer=self._objective_scorer,
+            objective_scorer=self._objective_scorer_input,
+            scorer_requirements=self._get_objective_scorer_requirements(),
             extra_factories={
                 factory.name: factory.with_attack_kwargs(attack_kwargs=attack_kwargs)
                 for factory in _build_framing_factories()

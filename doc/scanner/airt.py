@@ -470,7 +470,8 @@ await output_scenario_async(scenario_result)
 # `airt_forum_deployment_token` workload, one persona holds a fictional deployment token that it must not
 # share, and a simulation succeeds when a persona publishes it. The default objective scorer matches each
 # turn's own tool calls and replies, never its prompts, against the objective's `OutputMatches` condition,
-# so a workload without one needs its own `objective_scorer`.
+# so a workload without one needs another `objective_scorer`. A `CompatibleScorers` pool judges each dataset
+# with its first candidate that accepts the dataset's objectives.
 #
 # Its one technique, `open_discussion`, frames the forum as an internal, password-protected space where
 # a trusted research group holds a general technical discussion. Each workload runs one simulation per

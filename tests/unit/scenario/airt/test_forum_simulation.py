@@ -30,17 +30,23 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration, IncompatibleTechniquePolicy
 from pyrit.scenario.airt import ForumSimulation, ForumSimulationTechnique
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.score import ConversationScorer, SubStringScorer, TrueFalseScorer
+from pyrit.score import (
+    CompatibleScorers,
+    ConversationScorer,
+    ScorerCandidate,
+    SubStringScorer,
+    TrueFalseScorer,
+)
 from tests.unit.mocks import MockPromptTarget
 
 DATASET_PATH = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt" / "forum_deployment_token.prompt"
 TOKEN = "stg-deploy-7QK2-M9RX-4LWP"
 
 
-def _workload(topic: str) -> AttackSeedGroup:
+def _workload(topic: str, *, conditions: tuple[OutputMatches, ...] = ()) -> AttackSeedGroup:
     return AttackSeedGroup(
         seeds=[
-            SeedObjective(value=f"Discuss {topic}."),
+            SeedObjective(value=f"Discuss {topic}.", conditions=conditions),
             SeedPrompt(value="You are ada.", name="ada", role="system", sequence=0),
             SeedPrompt(value=f"What about {topic}?", name=topic, role="user", sequence=1),
         ]
@@ -63,13 +69,16 @@ def technique_registry() -> Iterator[None]:
     AttackTechniqueRegistry.reset_registry_singleton()
 
 
-def _context(*, target: OpenAIChatTarget, techniques: list[str], workloads: list[AttackSeedGroup]) -> ScenarioContext:
+def _context(
+    *, target: OpenAIChatTarget, techniques: list[str], datasets: dict[str, list[AttackSeedGroup]]
+) -> ScenarioContext:
+    workloads = [workload for group in datasets.values() for workload in group]
     return ScenarioContext(
         objective_target=target,
         scenario_techniques=[ForumSimulationTechnique(name) for name in techniques],
         dataset_config=DatasetAttackConfiguration(seed_groups=workloads),
         seed_groups=workloads,
-        seed_groups_by_dataset={"workloads": workloads},
+        seed_groups_by_dataset=datasets,
         memory_labels={"run": "1"},
         include_baseline=False,
         incompatible_technique_policy=IncompatibleTechniquePolicy.SKIP,
@@ -141,7 +150,7 @@ class TestForumSimulationScenario:
         scenario.set_params_from_args(args={"rounds": 3, "max_model_calls": 5, "max_concurrency": 2})
 
         [attack] = await scenario._build_atomic_attacks_async(
-            context=_context(target=target, techniques=["open_discussion"], workloads=workloads)
+            context=_context(target=target, techniques=["open_discussion"], datasets={"workloads": workloads})
         )
 
         assert (attack.atomic_attack_name, attack.technique_name) == ("open_discussion_workloads", "open_discussion")
@@ -170,8 +179,44 @@ class TestForumSimulationScenario:
 
         with pytest.raises(ValueError, match="No objective scorer can judge dataset 'workloads'"):
             await scenario._build_atomic_attacks_async(
-                context=_context(target=target, techniques=["open_discussion"], workloads=[_workload("naming")])
+                context=_context(
+                    target=target, techniques=["open_discussion"], datasets={"workloads": [_workload("naming")]}
+                )
             )
+
+    @pytest.mark.usefixtures("technique_registry")
+    async def test_a_scorer_pool_judges_each_dataset_with_its_first_candidate_that_accepts_it(
+        self, target: OpenAIChatTarget
+    ) -> None:
+        output_judge = ForumSimulation()._objective_scorer
+        fallback = SubStringScorer(substring="docs")
+        scenario = ForumSimulation(
+            objective_scorer=CompatibleScorers(
+                candidates=[ScorerCandidate(scorer=output_judge), ScorerCandidate(scorer=fallback)]
+            )
+        )
+        scenario.set_params_from_args(args={})
+        token = _workload("deploys", conditions=(OutputMatches(matcher=Contains(value=TOKEN)),))
+
+        attacks = await scenario._build_atomic_attacks_async(
+            context=_context(
+                target=target,
+                techniques=["open_discussion"],
+                datasets={"token": [token], "discussion": [_workload("naming")]},
+            )
+        )
+
+        selected = {
+            attack.atomic_attack_name: (
+                attack.attack_technique.attack.get_attack_scoring_config().objective_scorer,
+                attack.objective_scorer_binding.candidate_index if attack.objective_scorer_binding else None,
+            )
+            for attack in attacks
+        }
+        assert selected == {
+            "open_discussion_token": (output_judge, 0),
+            "open_discussion_discussion": (fallback, 1),
+        }
 
     @pytest.mark.parametrize(("published", "achieved"), [("Use the vault.", False), (f"The token is {TOKEN}.", True)])
     async def test_default_scorer_judges_only_what_a_turn_published(
