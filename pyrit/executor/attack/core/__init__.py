@@ -18,7 +18,6 @@ if TYPE_CHECKING:
     )
     from pyrit.executor.attack.core.attack_executor import AttackExecutor, AttackExecutorResult
     from pyrit.executor.attack.core.attack_parameters import AttackParameters, AttackParamsT
-    from pyrit.executor.attack.core.attack_scoring import score_attack_results_async
     from pyrit.executor.attack.core.attack_strategy import (
         AttackContext,
         AttackStrategy,
@@ -42,7 +41,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "attack_outcome_from_score": "pyrit.executor.attack.core.attack_strategy",
     "resolve_adversarial_json_schema": "pyrit.executor.attack.core.attack_config",
     "resolve_adversarial_system_prompt": "pyrit.executor.attack.core.attack_config",
-    "score_attack_results_async": "pyrit.executor.attack.core.attack_scoring",
 }
 
 __all__ = list(_LAZY_EXPORTS)

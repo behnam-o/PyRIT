@@ -162,21 +162,24 @@ for item in ("posts", "comments"):
 
 # %% [markdown]
 # Each turn is a result of its own, listed in the simulation's `child_attack_result_ids`, so
-# `score_attack_results_async` can score the turns of a finished simulation with more scorers. Each turn's
-# final response is scored against the expectation its objective score recorded, or against the objective
-# alone, as here, where the turns had no objective scorer. The scores are stored; outcomes don't change.
+# `BatchScorer.score_attack_results_async` can score the turns of a finished simulation with another
+# scorer. Each turn's final response is scored against the expectation its objective score recorded, or
+# against the objective alone, as here, where the turns had no objective scorer. The scores are stored;
+# outcomes don't change. Pass `reuse_scores=True` to keep the scores a turn already has from the same
+# scorer, so a repeated call finishes an interrupted one.
 
 # %%
-from pyrit.executor.attack import score_attack_results_async
 from pyrit.memory import CentralMemory
 from pyrit.models import AttackResultSelection
-from pyrit.score import SubStringScorer
+from pyrit.score import BatchScorer, SubStringScorer
 
 turns = await CentralMemory.get_memory_instance().get_attack_results_async(  # type: ignore
     attack_result_ids=simulation.metadata["child_attack_result_ids"],
     result_selection=AttackResultSelection.ALL_RESULTS,
 )
-scores = await score_attack_results_async(attack_results=turns, scorers=[SubStringScorer(substring="name")])  # type: ignore
+rescored = await BatchScorer().score_attack_results_async(  # type: ignore
+    scorer=SubStringScorer(substring="name"), attack_results=turns
+)
 for turn_id, turn in forum["turns"].items():
-    verdicts = [score.get_value() for score in scores.get(turn["attack_result_id"], [])]
+    verdicts = [score.get_value() for score in rescored.scored.get(turn["attack_result_id"], [])]
     print(f"{turn_id}: mentions 'name' in its final reply: {verdicts}")

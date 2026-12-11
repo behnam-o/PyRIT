@@ -11,11 +11,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, score_attack_results_async
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.executor.attack.core.attack_scoring import prepare_attack_scoring, score_attack_response_async
 from pyrit.models import (
-    AttackOutcome,
-    AttackResult,
     ComponentIdentifier,
     Condition,
     MessagePiece,
@@ -283,58 +281,3 @@ async def test_side_effect_evidence_only_checks_every_leaf_of_a_composite_async(
     assert objective.get_supported_scorable_types() == frozenset({MessageScorable})
     assert bool(results["objective_scores"]) is all_leaves_read_side_effects
     assert bool(surface.expectations) is all_leaves_read_side_effects
-
-
-def _finished_result(
-    *, response: Message | None, objective: str, expectation: ScoringExpectation | None
-) -> AttackResult:
-    piece = response.message_pieces[0] if response is not None else None
-    return AttackResult(
-        conversation_id=str(piece.conversation_id) if piece is not None else "none",
-        objective=objective,
-        outcome=AttackOutcome.FAILURE,
-        last_response=piece,
-        automated_score=(
-            Score(
-                score_value="false",
-                score_type="true_false",
-                scorer_class_identifier=ComponentIdentifier(class_name="Judge", class_module="test"),
-                message_piece_id=piece.id,
-                scored_expectation=expectation,
-            )
-            if piece is not None and expectation is not None
-            else None
-        ),
-    )
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_finished_results_are_scored_against_their_recorded_expectation_async(
-    sqlite_instance: MemoryInterface,
-) -> None:
-    recorded = ScoringExpectation(objective="context", conditions=(_FirstCondition(),))
-    scored = _finished_result(
-        response=await _stored_response_async(sqlite_instance), objective="context", expectation=recorded
-    )
-    unscored = _finished_result(
-        response=await _stored_response_async(sqlite_instance), objective="other", expectation=None
-    )
-    unanswered = _finished_result(response=None, objective="context", expectation=None)
-    typed, configured = _FirstScorer(), _ConfiguredScorer()
-
-    scores = await score_attack_results_async(
-        attack_results=[scored, unscored, unanswered], scorers=[typed, configured]
-    )
-
-    # The typed scorer gets the recorded condition, and is skipped where no condition was recorded.
-    assert typed.expectations == [recorded]
-    assert sorted(configured.expectations, key=lambda expectation: str(expectation.objective)) == [
-        _subset(recorded),
-        ScoringExpectation(objective="other"),
-    ]
-    assert {result_id: len(result_scores) for result_id, result_scores in scores.items()} == {
-        scored.attack_result_id: 2,
-        unscored.attack_result_id: 1,
-    }
-    stored = await sqlite_instance.get_prompt_scores_async(conversation_id=scored.conversation_id)
-    assert {score.id for score in stored} == {score.id for score in scores[scored.attack_result_id]}

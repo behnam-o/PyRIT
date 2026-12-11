@@ -5,19 +5,17 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pyrit.memory import CentralMemory
-from pyrit.models import Message, ScoringExpectation
+from pyrit.models import ScoringExpectation
 from pyrit.score import MessageScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.models import AttackResult, Score
+    from pyrit.models import Message, Score
     from pyrit.score import Scorer
 
 logger = logging.getLogger(__name__)
@@ -58,23 +56,7 @@ def prepare_attack_scoring(
     objective_expectation = (
         objective_scorer.prepare_expectation(expectation=expectation) if objective_scorer is not None else expectation
     )
-    scorers, expectations = _prepare_auxiliary_scoring(auxiliary_scorers=auxiliary_scorers, expectation=expectation)
-    return PreparedAttackScoring(
-        objective_expectation=objective_expectation, auxiliary_scorers=scorers, auxiliary_expectations=expectations
-    )
-
-
-def _prepare_auxiliary_scoring(
-    *, auxiliary_scorers: Sequence[Scorer] | None, expectation: ScoringExpectation | None
-) -> tuple[list[Scorer], list[ScoringExpectation | None]]:
-    """
-    Give each auxiliary scorer the conditions it supports, leaving out one whose required condition is absent.
-
-    Returns:
-        tuple[list[Scorer], list[ScoringExpectation | None]]: The scorers that apply and their inputs.
-    """
-    scorers: list[Scorer] = []
-    expectations: list[ScoringExpectation | None] = []
+    prepared = PreparedAttackScoring(objective_expectation=objective_expectation)
     for scorer in auxiliary_scorers or []:
         selected = scorer.select_expectation(expectation=expectation)
         conditions = selected.conditions if selected is not None else ()
@@ -84,9 +66,9 @@ def _prepare_auxiliary_scoring(
         ):
             logger.debug("Skipping auxiliary scorer %s: a required condition is absent.", type(scorer).__name__)
             continue
-        scorers.append(scorer)
-        expectations.append(scorer.prepare_expectation(expectation=selected))
-    return scorers, expectations
+        prepared.auxiliary_scorers.append(scorer)
+        prepared.auxiliary_expectations.append(scorer.prepare_expectation(expectation=selected))
+    return prepared
 
 
 async def score_attack_response_async(
@@ -129,56 +111,3 @@ async def score_attack_response_async(
         expectation=prepared.objective_expectation,
         auxiliary_expectations=[selected for _, selected in auxiliary],
     )
-
-
-async def score_attack_results_async(
-    *,
-    attack_results: Sequence[AttackResult],
-    scorers: Sequence[Scorer],
-    max_concurrency: int = 10,
-) -> dict[str, list[Score]]:
-    """
-    Score the final response of finished attack results with more scorers.
-
-    Each response is scored against its result's recorded expectation: the objective and the
-    conditions that its objective score was judged against, or the objective alone when the result
-    has no objective score. As auxiliary scorers do during an attack, each scorer receives the
-    conditions it supports and is skipped for a result that lacks a condition it requires. The
-    scores are stored with each response; outcomes don't change.
-
-    Args:
-        attack_results (Sequence[AttackResult]): The results to score, such as a compound attack's
-            child results.
-        scorers (Sequence[Scorer]): The scorers to apply.
-        max_concurrency (int): How many results are scored at once. Defaults to 10.
-
-    Returns:
-        dict[str, list[Score]]: The new scores of each result that has a final response, keyed by
-            attack result ID.
-
-    Raises:
-        ValueError: If no scorer is given.
-    """
-    if not scorers:
-        raise ValueError("At least one scorer is required.")
-    memory = CentralMemory.get_memory_instance()
-    semaphore = asyncio.Semaphore(max_concurrency)
-
-    async def score_async(result: AttackResult) -> tuple[str, list[Score]] | None:
-        response_piece = result.last_response
-        if response_piece is None:
-            return None
-        recorded = result.automated_score.scored_expectation if result.automated_score is not None else None
-        applicable, expectations = _prepare_auxiliary_scoring(
-            auxiliary_scorers=scorers, expectation=recorded or ScoringExpectation(objective=result.objective)
-        )
-        async with semaphore:
-            pieces = await memory.get_message_pieces_async(conversation_id=response_piece.conversation_id)
-            response = Message(message_pieces=[piece for piece in pieces if piece.sequence == response_piece.sequence])
-            scores = await MessageScorer.score_response_async(
-                response=response, auxiliary_scorers=applicable, auxiliary_expectations=expectations
-            )
-        return result.attack_result_id, scores["auxiliary_scores"]
-
-    scored = await asyncio.gather(*(score_async(result) for result in attack_results))
-    return dict(entry for entry in scored if entry is not None)
