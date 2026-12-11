@@ -34,11 +34,12 @@ from pyrit.backend.services.scenario_run_service import _PreparedRun
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.technique_service import get_technique_service
 from pyrit.converter import Base64Converter
+from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import ScenarioRunState
 from pyrit.models.catalog import ComponentRecipe, RegistryEntryOrigin, RunScenarioRequest, ServerCredential
 from pyrit.prompt_target import OpenAIChatTarget, TextTarget
-from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, ScorerRegistry, TargetRegistry
+from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, Registry, ScorerRegistry, TargetRegistry
 from pyrit.registry.instance_registry import CONFIGURATION_ENTRY_METADATA_KEY, registry_entry_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer, SavedRecipes
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
@@ -222,6 +223,31 @@ async def test_management_configures_scenario_suite_storage_source_async(tmp_pat
 
     suite_registry.configure_source.assert_called_once_with(suite_source)
     suite_registry.scan_stored_suites.assert_called_once_with()
+
+
+async def test_startup_registers_the_configured_seed_datasets_async(runtime: RuntimeLifecycle, tmp_path: Path) -> None:
+    datasets = tmp_path / "datasets"
+    datasets.mkdir()
+    (datasets / "airt_cbrn_forum.yaml").write_text(
+        "dataset_name: 2026_12_airt_cbrn_forum\nseeds:\n  - value: Describe the forum.\n", encoding="utf-8"
+    )
+    config = await runtime._load_async()
+    config.seed_datasets_source = str(datasets)
+    config.registry_recipes_source = str(tmp_path / "recipes")
+
+    with (
+        patch.dict(SeedDatasetProvider._registry, clear=True),
+        patch.object(SeedDatasetProvider, "_materialize_builtin_providers"),
+        patch.dict(Registry._singletons, {}, clear=True),
+        patch("pyrit.common.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+        patch("pyrit.setup.configuration_loader.initialize_pyrit_async", AsyncMock()),
+        patch.object(lifecycle_module, "get_scenario_run_service", return_value=MagicMock(spec=ScenarioRunService)),
+    ):
+        await runtime.startup_async()
+        providers = await SeedDatasetProvider.get_providers_by_name_async(dataset_names=["2026_12_airt_cbrn_forum"])
+
+    assert (runtime.state, runtime.outcome) == ("ready", "success")
+    assert list(providers) == ["2026_12_airt_cbrn_forum"]
 
 
 @pytest.mark.parametrize(
