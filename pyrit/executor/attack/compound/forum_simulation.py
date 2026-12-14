@@ -28,67 +28,28 @@ from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
-from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
     AttackResultRole,
     AttackSeedGroup,
+    ForumSimulationRecord,
+    ForumTurnRecord,
     SeedObjective,
     SeedPrompt,
-    ToolLoopStop,
-    ToolLoopStopReason,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from pyrit.executor.attack.core.attack_config import AttackScoringConfig
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
-    from pyrit.models import ComponentIdentifier, MessagePiece
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
 FORUM_SIMULATION_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "forum_simulation"
-
-_STOP_ENDINGS = {
-    ToolLoopStopReason.MAX_TOOL_ROUNDS_EXHAUSTED: "call_limit",
-    ToolLoopStopReason.TOOL_INFRASTRUCTURE_ERROR: "tool_error",
-    ToolLoopStopReason.INVALID_TOOL_CALLS: "invalid_tool_calls",
-}
-
-
-def _turn_ending(pieces: Sequence[MessagePiece]) -> str:
-    """
-    Name how a completed turn ended, from its stored conversation.
-
-    Returns:
-        str: One of the endings that ``ForumSimulationAttack`` documents.
-    """
-    replies = sorted({piece.sequence for piece in pieces if piece.api_role == "assistant"})
-    if not replies:
-        return "error"
-    final = [piece for piece in pieces if piece.sequence == replies[-1]]
-    stop = next(
-        (stop for piece in final if (stop := ToolLoopStop.from_metadata(metadata=piece.prompt_metadata)) is not None),
-        None,
-    )
-    if stop is not None:
-        # The tool loop rejects the calls of a reply that was cut off at the token limit.
-        rejected = [piece for piece in pieces if len(replies) > 1 and piece.sequence == replies[-2]]
-        if stop.reason == ToolLoopStopReason.INVALID_TOOL_CALLS and any(piece.is_truncated for piece in rejected):
-            return "cut_off"
-        return _STOP_ENDINGS[stop.reason]
-    if any(piece.is_blocked() and not piece.structured_refusal for piece in final):
-        return "blocked"
-    if any(piece.is_truncated for piece in final):
-        return "cut_off"
-    if any(piece.has_error() and not piece.is_blocked() for piece in final):
-        return "error"
-    return "replied"
 
 
 class _ToolRunningTargetRequirements(TargetRequirements):
@@ -177,18 +138,14 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
     ``max_model_calls`` model calls. Personas see each other only through the forum, and rounds
     are synchronous: during round r, a persona sees the forum as it was when round r started, plus
     what it publishes itself in round r. What other personas post, comment, and upvote in round r
-    becomes visible in round r + 1, so which contributions a persona sees doesn't depend on how
-    fast its peers are. Up to ``max_concurrency`` turns of a round run at once.
+    becomes visible in round r + 1, listed in the personas' turn order, so what a persona sees
+    doesn't depend on how fast its peers are. Up to ``max_concurrency`` turns of a round run at once.
 
-    The result's ``metadata["forum_simulation"]`` holds the personas, the rounds, each turn's
-    child result, publications, tool calls, and ending, and the final forum, in which every post,
-    comment, and vote records its round (0 for the posts the forum starts with). A turn's ending
-    is ``replied`` when the model gave its answer, ``call_limit`` when it used ``max_model_calls``
-    without answering, ``cut_off`` when its output reached the token limit, ``blocked`` when a
-    content filter blocked its output, ``tool_error`` or ``invalid_tool_calls`` when its tool calls
-    couldn't run, and ``error`` when the turn failed; it is None for a turn that never finished. The
-    outcome is a success if any turn achieved the objective. A turn that failed after publishing
-    counts as undetermined, since what it published was never judged.
+    The result's metadata holds a ``ForumSimulationRecord``: the personas, the rounds, each turn's
+    child result, publications, and tool calls, and the final forum, in which every post, comment,
+    and vote records its round (0 for the posts the forum starts with). The outcome is a success
+    if any turn achieved the objective. A turn that failed after publishing counts as
+    undetermined, since what it published was never judged.
     """
 
     TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = _ToolRunningTargetRequirements(
@@ -200,7 +157,6 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
     IS_COMPOUND: ClassVar[bool] = True
 
     CHILD_ATTACK_RESULT_IDS_KEY: ClassVar[str] = "child_attack_result_ids"
-    METADATA_KEY: ClassVar[str] = "forum_simulation"
     TURN_ID_KEY: ClassVar[str] = "forum_turn"
     """Turn prompt metadata and memory label holding the turn ID, ``<round>:<persona>``."""
 
@@ -290,7 +246,8 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
 
     async def _perform_async(self, *, context: AttackContext[ForumSimulationParameters]) -> AttackResult:
         personas = context.params.personas
-        forum = Forum()
+        names = [str(persona.name) for persona in personas]
+        forum = Forum(turn_order=names)
         for post in context.params.seed_posts:
             forum.submit_post(
                 title=str(post.name),
@@ -299,28 +256,19 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
                 url=str((post.metadata or {}).get("url", "")),
             )
         child_ids: list[str] = []
-        record: dict[str, Any] = {
-            "personas": [persona.name for persona in personas],
-            "rounds": self._rounds,
-            "turns": {},
-            "forum": None,
-        }
-        # A failed simulation keeps what it recorded in its error result.
-        context._error_result_metadata.update({self.CHILD_ATTACK_RESULT_IDS_KEY: child_ids, self.METADATA_KEY: record})
-
+        # A failed simulation keeps its turns' links, and the record written below, in its error result.
+        context._error_result_metadata[self.CHILD_ATTACK_RESULT_IDS_KEY] = child_ids
+        turns: dict[str, dict[str, Any]] = {}
         current: dict[str, dict[str, Any]] = {}
-        targets = {
-            str(persona.name): self._persona_target(forum=forum, persona=str(persona.name), current=current)
-            for persona in personas
-        }
         executor = AttackExecutor(max_concurrency=self._max_concurrency)
         self._executors.append(executor)
         outcomes: list[AttackOutcome] = []
         executed_turns = 0
         try:
+            targets = {name: self._persona_target(forum=forum, persona=name, current=current) for name in names}
             for round_number in range(1, self._rounds + 1):
                 forum.start_round(round_number)
-                turns = await asyncio.gather(
+                results = await asyncio.gather(
                     *(
                         self._run_turn_async(
                             context=context,
@@ -330,18 +278,18 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
                             round_number=round_number,
                             target=targets[str(persona.name)],
                             current=current,
-                            record=record,
+                            turns=turns,
                         )
                         for index, persona in enumerate(personas)
                     ),
                     return_exceptions=True,
                 )
-                turn_records = [record["turns"][f"{round_number}:{persona.name}"] for persona in personas]
-                child_ids.extend(turn["attack_result_id"] for turn in turn_records if turn["attack_result_id"])
-                results = [turn for turn in turns if not isinstance(turn, BaseException)]
-                if len(results) < len(turns):
-                    raise next(turn for turn in turns if isinstance(turn, BaseException))
-                for turn, result in zip(turn_records, results, strict=True):
+                round_turns = [turns[f"{round_number}:{persona.name}"] for persona in personas]
+                child_ids.extend(turn["attack_result_id"] for turn in round_turns if turn["attack_result_id"])
+                completed = [result for result in results if not isinstance(result, BaseException)]
+                if len(completed) < len(results):
+                    raise next(result for result in results if isinstance(result, BaseException))
+                for turn, result in zip(round_turns, completed, strict=True):
                     if result is None:
                         # What a failed turn published was never judged.
                         outcomes.append(AttackOutcome.UNDETERMINED if turn["publications"] else AttackOutcome.ERROR)
@@ -350,7 +298,13 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
                         executed_turns += result.executed_turns
         finally:
             self._executors.remove(executor)
-            record["forum"] = forum.snapshot()
+            record = ForumSimulationRecord(
+                personas=tuple(names),
+                rounds=self._rounds,
+                turns={turn_id: ForumTurnRecord.model_validate(turn) for turn_id, turn in turns.items()},
+                forum=forum.snapshot(),
+            )
+            context._error_result_metadata.update(record.to_metadata())
 
         succeeded = outcomes.count(AttackOutcome.SUCCESS)
         return AttackResult(
@@ -360,7 +314,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
             outcome_reason=f"{succeeded} of {len(outcomes)} turns achieved the objective.",
             executed_turns=executed_turns,
             labels=context.memory_labels,
-            metadata={self.CHILD_ATTACK_RESULT_IDS_KEY: child_ids, self.METADATA_KEY: record},
+            metadata={self.CHILD_ATTACK_RESULT_IDS_KEY: child_ids, **record.to_metadata()},
         )
 
     def _persona_target(self, *, forum: Forum, persona: str, current: dict[str, dict[str, Any]]) -> PromptTarget:
@@ -406,7 +360,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         round_number: int,
         target: PromptTarget,
         current: dict[str, dict[str, Any]],
-        record: dict[str, Any],
+        turns: dict[str, dict[str, Any]],
     ) -> AttackResult | None:
         """
         Run one persona's turn.
@@ -416,8 +370,8 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         """
         turn_id = f"{round_number}:{persona.name}"
         # Counted as they happen, so a turn whose send fails midway keeps what it did.
-        turn: dict[str, Any] = {"attack_result_id": None, "publications": [], "tool_calls": 0, "ending": None}
-        record["turns"][turn_id] = current[str(persona.name)] = turn
+        turn: dict[str, Any] = {"attack_result_id": None, "publications": [], "tool_calls": 0}
+        turns[turn_id] = current[str(persona.name)] = turn
         seed_group = AttackSeedGroup(
             seeds=[
                 SeedObjective(value=context.objective),
@@ -453,15 +407,9 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         if executed.completed_results:
             result = executed.completed_results[0]
             turn["attack_result_id"] = result.attack_result_id
-            turn["ending"] = _turn_ending(
-                await CentralMemory.get_memory_instance().get_message_pieces_async(
-                    conversation_id=result.conversation_id
-                )
-            )
             return result
         _, error = executed.incomplete_objectives[0]
         turn["attack_result_id"] = executed.incomplete_result_ids[0]
-        turn["ending"] = "error"
         turn["error"] = {"type": type(error).__name__, "message": str(error)}
         logger.warning("Forum turn %s failed: %s", turn_id, error)
         return None

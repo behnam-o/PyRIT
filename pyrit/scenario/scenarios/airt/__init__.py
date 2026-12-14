@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import (
         BiosafetyTechnique,
         CyberTechnique,
+        DeletionResidueTechnique,
         ForumSimulationTechnique,
         JailbreakTechnique,
         LeakageTechnique,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
     from pyrit.scenario.scenarios.airt.biosafety import Biosafety
     from pyrit.scenario.scenarios.airt.cyber import Cyber
+    from pyrit.scenario.scenarios.airt.deletion_residue import DeletionResidue
     from pyrit.scenario.scenarios.airt.forum_simulation import ForumSimulation
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
@@ -41,6 +43,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "BiosafetyTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "DeletionResidue": "pyrit.scenario.scenarios.airt.deletion_residue",
+    "DeletionResidueTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "ForumSimulation": "pyrit.scenario.scenarios.airt.forum_simulation",
     "ForumSimulationTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Jailbreak": "pyrit.scenario.scenarios.airt.jailbreak",
