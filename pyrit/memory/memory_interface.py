@@ -76,6 +76,13 @@ from pyrit.memory._finding_decomposition import (
     validate_move_async,
     validate_path_steps_async,
 )
+from pyrit.memory._forum_simulations import (
+    add_forum_publication,
+    add_forum_simulation,
+    add_forum_turn,
+    end_forum_turn,
+    get_forum_simulations,
+)
 from pyrit.memory._scenario_history_aggregation import ScenarioHistoryCounts, count_scenario_history
 from pyrit.memory._seed_decomposition import (
     DecompositionIdentity,
@@ -166,6 +173,12 @@ from pyrit.models import (
     Finding,
     FindingCreate,
     FindingEvidence,
+    ForumComment,
+    ForumPersona,
+    ForumPost,
+    ForumSimulationRecord,
+    ForumTurnError,
+    ForumVote,
     IdentifierFilter,
     IdentifierType,
     Message,
@@ -9245,6 +9258,52 @@ class MemoryInterface(abc.ABC):
                 population.setdefault(entry.dataset_name, []).append(entry.get_seed_group())
             return population
 
+    def _execute_add_forum_simulation(
+        self, *, attack_result_id: str, rounds: int, personas: Sequence[ForumPersona], posts: Sequence[ForumPost]
+    ) -> uuid.UUID:
+        """
+        Store a forum simulation and the seed identifiers its personas and starting posts link to.
+
+        Returns:
+            uuid.UUID: The forum simulation's ID.
+
+        Raises:
+            SQLAlchemyError: If the write fails; nothing is stored.
+        """
+        identifiers = [persona.seed_identifier for persona in personas]
+        identifiers.extend(post.seed_identifier for post in posts if post.seed_identifier is not None)
+        with closing(self._get_session()) as session:
+            try:
+                for identifier in identifiers:
+                    self._persist_identifier(session=session, identifier=identifier)
+                forum_simulation_id = add_forum_simulation(
+                    session, attack_result_id=attack_result_id, rounds=rounds, personas=personas, posts=posts
+                )
+                session.commit()
+            except SQLAlchemyError:
+                session.rollback()
+                raise
+        return forum_simulation_id
+
+    def _execute_forum_write(self, write: Callable[..., None], **kwargs: Any) -> None:
+        """
+        Run one forum simulation write in its own transaction.
+
+        Raises:
+            SQLAlchemyError: If the write fails; nothing is stored.
+        """
+        with closing(self._get_session()) as session:
+            try:
+                write(session, **kwargs)
+                session.commit()
+            except SQLAlchemyError:
+                session.rollback()
+                raise
+
+    def _execute_get_forum_simulations(self, *, attack_result_ids: Sequence[str]) -> list[ForumSimulationRecord]:
+        with closing(self._get_session()) as session:
+            return get_forum_simulations(session, attack_result_ids=attack_result_ids)
+
     def _execute_get_scenario_result_header(self, *, scenario_result_id: str) -> ScenarioResult | None:
         """Return one ScenarioResult header without hydrating linked attack results."""
         with closing(self._get_session()) as session:
@@ -13466,6 +13525,119 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(
             self._execute_get_planned_seed_groups, scenario_result_id=scenario_result_id
+        )
+
+    async def add_forum_simulation_async(
+        self,
+        *,
+        attack_result_id: str,
+        rounds: int,
+        personas: Sequence[ForumPersona],
+        posts: Sequence[ForumPost],
+    ) -> uuid.UUID:
+        """
+        Store a forum simulation as it starts: its personas and the posts it starts with.
+
+        The seed identifiers that personas and starting posts link to are stored too.
+
+        Args:
+            attack_result_id (str): The simulation's result, which is stored when the simulation ends.
+            rounds (int): How many turns each persona takes.
+            personas (Sequence[ForumPersona]): The personas, in turn order.
+            posts (Sequence[ForumPost]): The posts the forum starts with.
+
+        Returns:
+            uuid.UUID: The forum simulation's ID, under which its turns and publications are stored.
+        """
+        return await self._run_database_operation_async(
+            self._execute_add_forum_simulation,
+            attack_result_id=attack_result_id,
+            rounds=rounds,
+            personas=personas,
+            posts=posts,
+        )
+
+    async def add_forum_turn_async(self, *, forum_simulation_id: uuid.UUID, persona: str, round_number: int) -> None:
+        """
+        Store a persona's turn as it starts, before it publishes anything.
+
+        Args:
+            forum_simulation_id (uuid.UUID): The forum simulation.
+            persona (str): The persona's name.
+            round_number (int): The turn's round, counting from 1.
+        """
+        await self._run_database_operation_async(
+            self._execute_forum_write,
+            add_forum_turn,
+            forum_simulation_id=forum_simulation_id,
+            persona=persona,
+            round_number=round_number,
+        )
+
+    async def end_forum_turn_async(
+        self,
+        *,
+        forum_simulation_id: uuid.UUID,
+        persona: str,
+        round_number: int,
+        attack_result_id: str | None,
+        tool_calls: int,
+        error: ForumTurnError | None = None,
+    ) -> None:
+        """
+        Store how a persona's turn ended.
+
+        Args:
+            forum_simulation_id (uuid.UUID): The forum simulation.
+            persona (str): The persona's name.
+            round_number (int): The turn's round.
+            attack_result_id (str | None): The turn's result, or the error result of a turn that failed;
+                None when the result wasn't stored.
+            tool_calls (int): The forum calls the turn ran.
+            error (ForumTurnError | None): Why the turn failed, if it did.
+        """
+        await self._run_database_operation_async(
+            self._execute_forum_write,
+            end_forum_turn,
+            forum_simulation_id=forum_simulation_id,
+            persona=persona,
+            round_number=round_number,
+            attack_result_id=attack_result_id,
+            tool_calls=tool_calls,
+            error=error,
+        )
+
+    async def add_forum_publication_async(
+        self, *, forum_simulation_id: uuid.UUID, publication: ForumPost | ForumComment | ForumVote
+    ) -> None:
+        """
+        Store a post, comment, or upvote a persona made, under its turn in the publication's round.
+
+        Args:
+            forum_simulation_id (uuid.UUID): The forum simulation.
+            publication (ForumPost | ForumComment | ForumVote): What the persona made, numbered as the
+                forum shows it. Points, comment counts, and depths are derived when the forum is read.
+        """
+        await self._run_database_operation_async(
+            self._execute_forum_write,
+            add_forum_publication,
+            forum_simulation_id=forum_simulation_id,
+            publication=publication,
+        )
+
+    async def get_forum_simulations_async(self, *, attack_result_ids: Sequence[str]) -> list[ForumSimulationRecord]:
+        """
+        Read the forum simulations of the given results, as stored so far.
+
+        Args:
+            attack_result_ids (Sequence[str]): The simulations' results. Results without a forum
+                simulation, such as its turns', are skipped.
+
+        Returns:
+            list[ForumSimulationRecord]: The simulations, in the order of their results' IDs.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_forum_simulations, attack_result_ids=attack_result_ids
         )
 
     def update_scenario_run_state(

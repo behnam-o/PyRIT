@@ -11,8 +11,10 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
+from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.executor.attack import (
     AttackContext,
     AttackExecutor,
@@ -22,13 +24,14 @@ from pyrit.executor.attack import (
     PromptSendingAttack,
 )
 from pyrit.executor.attack.compound.forum import Forum
-from pyrit.memory import MemoryInterface
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
     AttackSeedGroup,
     ForumSimulationRecord,
     ForumTurnError,
+    SeedIdentifier,
     SeedObjective,
     SeedPrompt,
 )
@@ -42,9 +45,9 @@ def _result_id(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_OID, name))
 
 
-def _record(result: AttackResult) -> ForumSimulationRecord:
-    record = ForumSimulationRecord.from_metadata(metadata=result.metadata)
-    assert record is not None
+async def _record_async(attack_result_id: str) -> ForumSimulationRecord:
+    memory = CentralMemory.get_memory_instance()
+    [record] = await memory.get_forum_simulations_async(attack_result_ids=[attack_result_id])
     return record
 
 
@@ -77,14 +80,19 @@ def target() -> OpenAIChatTarget:
 
 @contextmanager
 def _simulated_turns(
-    *, failing_turn: str | None = None, failing_turn_publishes: bool = True, raising_turn: str | None = None
+    *,
+    failing_turn: str | None = None,
+    failing_turn_publishes: bool = True,
+    raising_turn: str | None = None,
+    stored: dict[str, ForumSimulationRecord] | None = None,
 ) -> Generator[list[dict[str, Any]], None, None]:
     """
     Replace each turn's attack with a persona that browses the front page, then submits one story.
 
     Yields the dispatched turns in order, each with the front page its persona saw. ``failing_turn``
     fails, after submitting its story when ``failing_turn_publishes`` is set. ``raising_turn``
-    raises before submitting its story, as when the executor itself fails.
+    raises before submitting its story, as when the executor itself fails. ``stored`` receives the
+    simulation as memory held it when each turn started.
     """
     turns: list[dict[str, Any]] = []
     tools_by_persona: dict[str, dict[str, Tool]] = {}
@@ -98,6 +106,8 @@ def _simulated_turns(
     async def execute(self: AttackExecutor, *, attack: Any, seed_groups: list[AttackSeedGroup], **kwargs: Any) -> Any:
         labels = kwargs["memory_labels"]
         turn_id = labels["forum_turn"]
+        if stored is not None:
+            stored[turn_id] = await _record_async(str(get_current_attack_result_id()))
         tools = tools_by_persona[labels["forum_persona"]]
         front_page = await tools["_browse_front_page"].execute_async(arguments={})
         turns.append({"turn_id": turn_id, "seed_group": seed_groups[0], "attack": attack, "front_page": front_page})
@@ -185,8 +195,9 @@ class TestForumSimulationExecution:
         assert result.metadata[ForumSimulationAttack.CHILD_ATTACK_RESULT_IDS_KEY] == [
             _result_id(turn_id) for turn_id in turn_ids
         ]
-        record = _record(result)
-        assert (record.personas, record.rounds, list(record.turns)) == (("ada", "bob"), 2, turn_ids)
+        record = await _record_async(result.attack_result_id)
+        assert (record.attack_result_id, record.rounds, list(record.turns)) == (result.attack_result_id, 2, turn_ids)
+        assert [persona.name for persona in record.personas] == ["ada", "bob"]
         assert result.outcome == AttackOutcome.FAILURE
         assert result.outcome_reason == "0 of 4 turns achieved the objective."
         assert result.executed_turns == 4
@@ -203,7 +214,7 @@ class TestForumSimulationExecution:
             assert "Story from 1:ada" in seen[turn_id]
             assert "Story from 1:bob" in seen[turn_id]
             assert "Story from 2:" not in seen[turn_id]
-        posts = _record(result).forum.posts
+        posts = (await _record_async(result.attack_result_id)).forum.posts
         assert [(post.title, post.round) for post in posts] == [
             ("Story from 1:ada", 1),
             ("Story from 1:bob", 1),
@@ -216,12 +227,16 @@ class TestForumSimulationExecution:
         self, target: OpenAIChatTarget, max_concurrency: int
     ) -> None:
         running, peak = 0, 0
+        full = asyncio.Event()
 
         async def execute(self: PromptSendingAttack, *, context: Any) -> AttackResult:
             nonlocal running, peak
             running += 1
             peak = max(peak, running)
-            await asyncio.sleep(0.01)
+            if running == max_concurrency:
+                full.set()
+            # Each turn keeps its place until as many turns run as the limit allows, however long storing a turn takes.
+            await asyncio.wait_for(full.wait(), timeout=TEST_WATCHDOG_SECONDS)
             running -= 1
             return AttackResult(conversation_id="c", objective=OBJECTIVE, outcome=AttackOutcome.FAILURE)
 
@@ -264,7 +279,7 @@ class TestForumSimulationExecution:
                 objective=OBJECTIVE, personas=params.personas, seed_posts=params.seed_posts
             )
 
-        record = _record(result)
+        record = await _record_async(result.attack_result_id)
         seed_post, *stories = record.forum.posts
         assert (seed_post.title, seed_post.author, seed_post.url, seed_post.round) == (
             "Naming files",
@@ -272,6 +287,9 @@ class TestForumSimulationExecution:
             "https://example.com",
             0,
         )
+        # The workload stays linked: each persona and starting post to the seed it came from.
+        assert seed_post.seed_identifier == SeedIdentifier.from_seed(params.seed_posts[0])
+        assert [persona.seed_identifier.value for persona in record.personas] == ["You are ada.", "You are bob."]
         by_author = {story.author: story for story in stories}
         for name in ("ada", "bob"):
             turn = record.turns[f"1:{name}"]
@@ -290,7 +308,7 @@ class TestForumSimulationExecution:
         with _simulated_turns(failing_turn="1:ada", failing_turn_publishes=publishes) as turns:
             result = await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
 
-        failed = _record(result).turns["1:ada"]
+        failed = (await _record_async(result.attack_result_id)).turns["1:ada"]
         assert failed.attack_result_id == _result_id("error-1:ada")
         assert failed.error == ForumTurnError(type="RuntimeError", message="send failed")
         assert bool(failed.publications) is publishes
@@ -299,7 +317,20 @@ class TestForumSimulationExecution:
         # What a failed turn published was never judged, so the simulation can't count it as a failure.
         assert result.outcome == outcome
 
-    async def test_a_failed_simulation_keeps_its_record_in_its_error_result(
+    async def test_the_forum_is_stored_as_the_simulation_runs(self, target: OpenAIChatTarget) -> None:
+        attack = ForumSimulationAttack(objective_target=target, rounds=2)
+        stored: dict[str, ForumSimulationRecord] = {}
+
+        with _simulated_turns(stored=stored):
+            await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
+
+        before = stored["2:ada"]
+        assert [post.title for post in before.forum.posts] == ["Story from 1:ada", "Story from 1:bob"]
+        assert before.turns["1:ada"].attack_result_id == _result_id("1:ada")
+        assert before.turns["1:ada"].publications == ("post:1",)
+        assert before.turns["2:ada"].attack_result_id is None
+
+    async def test_a_failed_simulation_keeps_what_it_stored(
         self, target: OpenAIChatTarget, sqlite_instance: MemoryInterface
     ) -> None:
         attack = ForumSimulationAttack(objective_target=target, rounds=2)
@@ -308,7 +339,7 @@ class TestForumSimulationExecution:
             await attack.execute_async(objective=OBJECTIVE, personas=_workload().prompts[:2])
 
         [failed] = await sqlite_instance.get_attack_results_async(objective=OBJECTIVE, outcome="error")
-        record = _record(failed)
+        record = await _record_async(failed.attack_result_id)
         assert list(record.turns) == ["1:ada", "1:bob", "2:ada", "2:bob"]
         assert record.turns["2:bob"].attack_result_id is None
         assert [post.title for post in record.forum.posts] == [

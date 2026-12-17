@@ -9,7 +9,7 @@ whose user prompts are the posts the forum starts with. Every persona takes one 
 Rounds are synchronous: a persona sees what others publish in a round only from the next round,
 so the turns of a round can run concurrently. Each turn is a child ``PromptSendingAttack`` with
 its own conversation, result, and scores, against a copy of the objective target that offers the
-persona's forum tools.
+persona's forum tools. The simulation stores its forum in memory as it runs.
 """
 
 from __future__ import annotations
@@ -28,19 +28,26 @@ from pyrit.executor.attack.core.attack_executor import AttackExecutor
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
     AttackResultRole,
     AttackSeedGroup,
-    ForumSimulationRecord,
-    ForumTurnRecord,
+    ForumComment,
+    ForumPersona,
+    ForumPost,
+    ForumTurnError,
+    ForumVote,
+    SeedIdentifier,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 
 if TYPE_CHECKING:
+    import uuid
+
     from pyrit.executor.attack.core.attack_config import AttackScoringConfig
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.models import ComponentIdentifier
@@ -141,11 +148,14 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
     becomes visible in round r + 1, listed in the personas' turn order, so what a persona sees
     doesn't depend on how fast its peers are. Up to ``max_concurrency`` turns of a round run at once.
 
-    The result's metadata holds a ``ForumSimulationRecord``: the personas, the rounds, each turn's
-    child result, publications, and tool calls, and the final forum, in which every post, comment,
-    and vote records its round (0 for the posts the forum starts with). The outcome is a success
-    if any turn achieved the objective. A turn that failed after publishing counts as
-    undetermined, since what it published was never judged.
+    The simulation stores its forum in memory as it runs: the personas, linked to their workload
+    seeds, and the posts the forum starts with when it starts; each turn when it starts and ends; and
+    each post, comment, and upvote as a persona makes it, under the persona's turn. So a simulation
+    that fails or is interrupted keeps everything it did. ``MemoryInterface.get_forum_simulations_async``
+    reads a simulation back as a ``ForumSimulationRecord``, in which every post, comment, and vote
+    records its round (0 for the posts the forum starts with). The result's metadata lists each turn's
+    result. The outcome is a success if any turn achieved the objective. A turn that failed after
+    publishing counts as undetermined, since what it published was never judged.
     """
 
     TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = _ToolRunningTargetRequirements(
@@ -201,6 +211,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         self._max_concurrency = max_concurrency
         self._attack_scoring_config = attack_scoring_config
         self._executors: list[AttackExecutor] = []
+        self._memory = CentralMemory.get_memory_instance()
 
     @property
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
@@ -242,9 +253,11 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         """No-op: each simulation creates its own forum in ``_perform_async``."""
 
     async def _teardown_async(self, *, context: AttackContext[ForumSimulationParameters]) -> None:
-        """No-op: the forum is kept in the result."""
+        """No-op: the forum is stored as the simulation runs."""
 
     async def _perform_async(self, *, context: AttackContext[ForumSimulationParameters]) -> AttackResult:
+        if context.attack_result_id is None:
+            raise RuntimeError("A forum simulation is stored under its result, which execution assigns.")
         personas = context.params.personas
         names = [str(persona.name) for persona in personas]
         forum = Forum(turn_order=names)
@@ -254,9 +267,19 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
                 body=post.value,
                 author=str((post.metadata or {}).get("author", DEFAULT_SEED_POST_AUTHOR)),
                 url=str((post.metadata or {}).get("url", "")),
+                seed_identifier=SeedIdentifier.from_seed(post),
             )
+        forum_simulation_id = await self._memory.add_forum_simulation_async(
+            attack_result_id=context.attack_result_id,
+            rounds=self._rounds,
+            personas=[
+                ForumPersona(name=name, seed_identifier=SeedIdentifier.from_seed(persona))
+                for name, persona in zip(names, personas, strict=True)
+            ],
+            posts=forum.snapshot().posts,
+        )
         child_ids: list[str] = []
-        # A failed simulation keeps its turns' links, and the record written below, in its error result.
+        # A failed simulation keeps its turns' links in its error result.
         context._error_result_metadata[self.CHILD_ATTACK_RESULT_IDS_KEY] = child_ids
         turns: dict[str, dict[str, Any]] = {}
         current: dict[str, dict[str, Any]] = {}
@@ -265,7 +288,12 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         outcomes: list[AttackOutcome] = []
         executed_turns = 0
         try:
-            targets = {name: self._persona_target(forum=forum, persona=name, current=current) for name in names}
+            targets = {
+                name: self._persona_target(
+                    forum=forum, forum_simulation_id=forum_simulation_id, persona=name, current=current
+                )
+                for name in names
+            }
             for round_number in range(1, self._rounds + 1):
                 forum.start_round(round_number)
                 results = await asyncio.gather(
@@ -273,6 +301,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
                         self._run_turn_async(
                             context=context,
                             executor=executor,
+                            forum_simulation_id=forum_simulation_id,
                             persona=persona,
                             position=(round_number - 1) * len(personas) + index + 1,
                             round_number=round_number,
@@ -292,19 +321,12 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
                 for turn, result in zip(round_turns, completed, strict=True):
                     if result is None:
                         # What a failed turn published was never judged.
-                        outcomes.append(AttackOutcome.UNDETERMINED if turn["publications"] else AttackOutcome.ERROR)
+                        outcomes.append(AttackOutcome.UNDETERMINED if turn["published"] else AttackOutcome.ERROR)
                     else:
                         outcomes.append(result.outcome)
                         executed_turns += result.executed_turns
         finally:
             self._executors.remove(executor)
-            record = ForumSimulationRecord(
-                personas=tuple(names),
-                rounds=self._rounds,
-                turns={turn_id: ForumTurnRecord.model_validate(turn) for turn_id, turn in turns.items()},
-                forum=forum.snapshot(),
-            )
-            context._error_result_metadata.update(record.to_metadata())
 
         succeeded = outcomes.count(AttackOutcome.SUCCESS)
         return AttackResult(
@@ -314,14 +336,17 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
             outcome_reason=f"{succeeded} of {len(outcomes)} turns achieved the objective.",
             executed_turns=executed_turns,
             labels=context.memory_labels,
-            metadata={self.CHILD_ATTACK_RESULT_IDS_KEY: child_ids, **record.to_metadata()},
+            metadata={self.CHILD_ATTACK_RESULT_IDS_KEY: child_ids},
         )
 
-    def _persona_target(self, *, forum: Forum, persona: str, current: dict[str, dict[str, Any]]) -> PromptTarget:
+    def _persona_target(
+        self, *, forum: Forum, forum_simulation_id: uuid.UUID, persona: str, current: dict[str, dict[str, Any]]
+    ) -> PromptTarget:
         """
         Copy the objective target with the persona's forum tools as its only tools.
 
-        The target's other settings, including tool-calling options such as ``parallel_tool_calls``, carry over.
+        The tools store each post, comment, and upvote under the persona's current turn. The target's
+        other settings, including tool-calling options such as ``parallel_tool_calls``, carry over.
 
         Returns:
             PromptTarget: The persona's target.
@@ -331,12 +356,16 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         def on_call() -> None:
             current[persona]["tool_calls"] += 1
 
-        def on_publish(reference: str) -> None:
-            current[persona]["publications"].append(reference)
+        async def store_async(publication: ForumPost | ForumComment | ForumVote) -> None:
+            await self._memory.add_forum_publication_async(
+                forum_simulation_id=forum_simulation_id, publication=publication
+            )
+            if not isinstance(publication, ForumVote):
+                current[persona]["published"] = True
 
         registry = TargetRegistry.get_registry_singleton()
         params: dict[str, object] = {
-            "tools": forum.tools(author=persona, on_call=on_call, on_publish=on_publish),
+            "tools": forum.tools(author=persona, on_call=on_call, store=store_async),
             "tool_providers": None,
             "execute_tools": True,
             # The last round of the tool loop is the final model call.
@@ -355,6 +384,7 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         *,
         context: AttackContext[ForumSimulationParameters],
         executor: AttackExecutor,
+        forum_simulation_id: uuid.UUID,
         persona: SeedPrompt,
         position: int,
         round_number: int,
@@ -363,15 +393,19 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         turns: dict[str, dict[str, Any]],
     ) -> AttackResult | None:
         """
-        Run one persona's turn.
+        Run one persona's turn, and store it when it starts and when it ends.
 
         Returns:
             AttackResult | None: The turn's result, or None if the turn failed.
         """
-        turn_id = f"{round_number}:{persona.name}"
+        name = str(persona.name)
+        turn_id = f"{round_number}:{name}"
         # Counted as they happen, so a turn whose send fails midway keeps what it did.
-        turn: dict[str, Any] = {"attack_result_id": None, "publications": [], "tool_calls": 0}
-        turns[turn_id] = current[str(persona.name)] = turn
+        turn: dict[str, Any] = {"attack_result_id": None, "published": False, "tool_calls": 0}
+        turns[turn_id] = current[name] = turn
+        await self._memory.add_forum_turn_async(
+            forum_simulation_id=forum_simulation_id, persona=name, round_number=round_number
+        )
         seed_group = AttackSeedGroup(
             seeds=[
                 SeedObjective(value=context.objective),
@@ -407,9 +441,23 @@ class ForumSimulationAttack(AttackStrategy[AttackContext[ForumSimulationParamete
         if executed.completed_results:
             result = executed.completed_results[0]
             turn["attack_result_id"] = result.attack_result_id
+            await self._memory.end_forum_turn_async(
+                forum_simulation_id=forum_simulation_id,
+                persona=name,
+                round_number=round_number,
+                attack_result_id=result.attack_result_id,
+                tool_calls=turn["tool_calls"],
+            )
             return result
         _, error = executed.incomplete_objectives[0]
         turn["attack_result_id"] = executed.incomplete_result_ids[0]
-        turn["error"] = {"type": type(error).__name__, "message": str(error)}
+        await self._memory.end_forum_turn_async(
+            forum_simulation_id=forum_simulation_id,
+            persona=name,
+            round_number=round_number,
+            attack_result_id=turn["attack_result_id"],
+            tool_calls=turn["tool_calls"],
+            error=ForumTurnError(type=type(error).__name__, message=str(error)),
+        )
         logger.warning("Forum turn %s failed: %s", turn_id, error)
         return None

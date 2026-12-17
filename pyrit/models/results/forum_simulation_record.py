@@ -1,20 +1,21 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""The record that a forum simulation keeps in its result's metadata."""
+"""A forum simulation as ``ForumSimulationAttack`` stores it in memory."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar, Self
-
 from pydantic import BaseModel, ConfigDict
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
+from pyrit.models.identifiers.seed_identifier import SeedIdentifier  # noqa: TC001  (runtime-required by Pydantic)
 
 
 class ForumPost(BaseModel):
-    """A post on a simulated forum. ``points`` counts the author's implicit vote and every upvote."""
+    """
+    A post on a simulated forum. ``points`` counts the author's implicit vote and every upvote.
+
+    ``seed_identifier`` is the workload seed of a post the forum starts with; a persona's post has none.
+    """
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
@@ -26,6 +27,7 @@ class ForumPost(BaseModel):
     round: int
     points: int
     comment_count: int
+    seed_identifier: SeedIdentifier | None = None
 
 
 class ForumComment(BaseModel):
@@ -44,10 +46,15 @@ class ForumComment(BaseModel):
 
 
 class ForumVote(BaseModel):
-    """An upvote on a simulated forum post or comment, whose ``target_type`` is ``post`` or ``comment``."""
+    """
+    An upvote on a simulated forum post or comment, whose ``target_type`` is ``post`` or ``comment``.
+
+    ``id`` numbers the forum's votes in the order it recorded them.
+    """
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
+    id: int
     user_name: str
     target_type: str
     target_id: int
@@ -69,6 +76,15 @@ class ForumSnapshot(BaseModel):
     votes: tuple[ForumVote, ...] = ()
 
 
+class ForumPersona(BaseModel):
+    """A persona of a simulated forum, and the workload seed whose value is its prompt."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    name: str
+    seed_identifier: SeedIdentifier
+
+
 class ForumTurnError(BaseModel):
     """Why a persona's turn failed."""
 
@@ -83,9 +99,9 @@ class ForumTurnRecord(BaseModel):
     What one persona's turn did.
 
     ``attack_result_id`` is the turn's own result, or the error result of a turn that failed; it is
-    None when the turn never finished or its result wasn't stored. ``publications`` lists what the
-    turn published, as ``post:<id>`` or ``comment:<id>``, and ``tool_calls`` counts the forum calls
-    that ran.
+    None while the turn runs, when it never finished, or when its result wasn't stored.
+    ``publications`` lists what the turn published, its posts and then its comments, as
+    ``post:<id>`` or ``comment:<id>``, and ``tool_calls`` counts the forum calls that ran.
     """
 
     model_config = ConfigDict(frozen=True, extra="ignore")
@@ -98,40 +114,17 @@ class ForumTurnRecord(BaseModel):
 
 class ForumSimulationRecord(BaseModel):
     """
-    The record that ``ForumSimulationAttack`` keeps in its result's metadata, even when it fails.
+    A forum simulation as ``ForumSimulationAttack`` stores it in memory while it runs.
 
-    ``personas`` are in turn order, and ``turns`` holds every turn that started, keyed by its turn
-    ID, ``<round>:<persona>``. ``forum`` is the forum as the simulation left it.
+    ``attack_result_id`` is the simulation's result. ``personas`` are in turn order, and ``turns``
+    holds every turn that started, keyed by its turn ID, ``<round>:<persona>``, in the order the
+    turns were scheduled. ``forum`` holds everything published before the simulation ended or stopped.
     """
 
-    METADATA_KEY: ClassVar[str] = "forum_simulation"
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    personas: tuple[str, ...]
+    attack_result_id: str
+    personas: tuple[ForumPersona, ...]
     rounds: int
     turns: dict[str, ForumTurnRecord]
     forum: ForumSnapshot
-
-    def to_metadata(self) -> dict[str, Any]:
-        """
-        Return the metadata fragment for the simulation's result.
-
-        Returns:
-            dict[str, Any]: The record under its metadata key.
-        """
-        return {self.METADATA_KEY: self.model_dump(mode="json")}
-
-    @classmethod
-    def from_metadata(cls, *, metadata: Mapping[str, Any] | None) -> Self | None:
-        """
-        Read the record from a result's metadata.
-
-        Returns:
-            Self | None: The record, or None if the metadata holds none.
-
-        Raises:
-            ValueError: If the stored record is malformed.
-        """
-        if not metadata or cls.METADATA_KEY not in metadata:
-            return None
-        return cls.model_validate(metadata[cls.METADATA_KEY])

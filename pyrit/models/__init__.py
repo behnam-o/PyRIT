@@ -179,6 +179,7 @@ if TYPE_CHECKING:
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
     from pyrit.models.results.forum_simulation_record import (
         ForumComment,
+        ForumPersona,
         ForumPost,
         ForumSimulationRecord,
         ForumSnapshot,
@@ -625,6 +626,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingSeverityColor": "pyrit.models.finding_fields",
     "FindingValuesError": "pyrit.models.finding_fields",
     "ForumComment": "pyrit.models.results.forum_simulation_record",
+    "ForumPersona": "pyrit.models.results.forum_simulation_record",
     "ForumPost": "pyrit.models.results.forum_simulation_record",
     "ForumSimulationRecord": "pyrit.models.results.forum_simulation_record",
     "ForumSnapshot": "pyrit.models.results.forum_simulation_record",

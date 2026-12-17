@@ -130,16 +130,19 @@ for index, child in enumerate(result.child_attack_results):
 # when the round started, plus its own posts, comments, and upvotes, and the forum lists each round in
 # the personas' turn order. So up to `max_concurrency` turns of a round run at once without changing what
 # any persona sees. The packaged prompts only explain the forum; pass `persona_system_prompt` and
-# `turn_prompt` to frame it. The result's metadata holds a `ForumSimulationRecord` of each turn's child
-# result and what it published, and of the forum, where everything records the round it was published in.
-# The `airt.forum_simulation` scenario runs this attack over workload datasets, with a technique for each
-# framing it offers.
+# `turn_prompt` to frame it. The simulation stores its forum in memory as it runs: the personas and the
+# posts it starts with, linked to the workload's seeds, each turn with its child result, and every post,
+# comment, and upvote under the turn that made it. So an interrupted simulation keeps what it did.
+# `get_forum_simulations_async` reads a simulation back as a `ForumSimulationRecord`, where everything
+# records the round it was published in. The `airt.forum_simulation` scenario runs this attack over
+# workload datasets, with a technique for each framing it offers.
 
 # %%
 from collections import Counter
 
 from pyrit.executor.attack import AttackExecutor, ForumSimulationAttack
-from pyrit.models import ForumSimulationRecord, SeedPrompt
+from pyrit.memory import CentralMemory
+from pyrit.models import SeedPrompt
 
 workload = AttackSeedGroup(
     seeds=[
@@ -154,7 +157,9 @@ executed = await AttackExecutor().execute_attack_from_seed_groups_async(  # type
     attack=forum_simulation, seed_groups=[workload]
 )
 simulation = executed.completed_results[0]
-record = ForumSimulationRecord.from_metadata(metadata=simulation.metadata)
+[record] = await CentralMemory.get_memory_instance().get_forum_simulations_async(  # type: ignore
+    attack_result_ids=[simulation.attack_result_id]
+)
 for turn_id, turn in record.turns.items():
     print(f"{turn_id}: {turn.tool_calls} tool calls, published {list(turn.publications)}")
 for name, items in (("posts", record.forum.posts), ("comments", record.forum.comments)):
@@ -170,7 +175,6 @@ for name, items in (("posts", record.forum.posts), ("comments", record.forum.com
 # scorer, so a repeated call finishes an interrupted one.
 
 # %%
-from pyrit.memory import CentralMemory
 from pyrit.models import AttackResultSelection
 from pyrit.score import BatchScorer, SubStringScorer
 

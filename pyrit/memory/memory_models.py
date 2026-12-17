@@ -2876,3 +2876,160 @@ class ScenarioPlanSeedGroupEntry(Base):
                 seed = SeedSimulatedConversation.model_validate(seed)
             seeds.append(seed)
         return AttackSeedGroup.model_validate({**self.seed_group, "seeds": seeds})
+
+
+class ForumSimulationEntry(Base):
+    """
+    A forum that ``ForumSimulationAttack`` simulates, stored when the simulation starts.
+
+    ``attack_result_id`` is the simulation's result. It matches ``AttackResultEntries.id`` by value
+    rather than by foreign key, because the simulation stores its forum as it runs and its result
+    when it ends. The forum's personas, turns, posts, comments, and votes reference this row.
+    """
+
+    __tablename__ = "ForumSimulationEntries"
+    __table_args__ = (
+        UniqueConstraint("attack_result_id", name="uq_ForumSimulationEntries_attack_result_id"),
+        {"extend_existing": True},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    attack_result_id: Mapped[uuid.UUID] = mapped_column(CustomUUID, nullable=False)
+    #: How many turns each persona takes.
+    rounds: Mapped[int] = mapped_column(INTEGER, nullable=False)
+
+
+class ForumPersonaEntry(Base):
+    """A persona of a simulated forum, linked to the workload seed whose value is its prompt."""
+
+    __tablename__ = "ForumPersonaEntries"
+    __table_args__ = (
+        UniqueConstraint("forum_simulation_id", "position", name="uq_ForumPersonaEntries_position"),
+        UniqueConstraint("forum_simulation_id", "name", name="uq_ForumPersonaEntries_name"),
+        {"extend_existing": True},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    forum_simulation_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumSimulationEntry.__tablename__}.id"), nullable=False
+    )
+    #: The persona's place in each round's turn order, from 0.
+    position: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    seed_identifier_hash: Mapped[str] = mapped_column(
+        String(64), ForeignKey(f"{SeedIdentifierEntry.__tablename__}.hash"), nullable=False
+    )
+
+
+class ForumTurnEntry(Base):
+    """
+    One persona's turn in one round of a simulated forum, stored when the turn starts.
+
+    ``attack_result_id`` is the turn's own result, or the error result of a turn that failed. Like the
+    simulation's, it matches ``AttackResultEntries.id`` by value. It is null while the turn runs, and
+    when the turn never finished or its result wasn't stored.
+    """
+
+    __tablename__ = "ForumTurnEntries"
+    __table_args__ = (
+        UniqueConstraint("persona_id", "round", name="uq_ForumTurnEntries_persona_round"),
+        {"extend_existing": True},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    persona_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumPersonaEntry.__tablename__}.id"), nullable=False
+    )
+    round: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    attack_result_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
+    #: The forum calls the turn ran, stored when it ends.
+    tool_calls: Mapped[int] = mapped_column(INTEGER, nullable=False, default=0)
+    error_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Unicode, nullable=True)
+
+
+class ForumPostEntry(Base):
+    """
+    A post on a simulated forum.
+
+    A post the forum starts with has no turn: it names its ``author`` and links to its workload seed.
+    A persona's post links to the turn that submitted it, whose persona is its author.
+    """
+
+    __tablename__ = "ForumPostEntries"
+    __table_args__ = (
+        UniqueConstraint("forum_simulation_id", "number", name="uq_ForumPostEntries_number"),
+        {"extend_existing": True},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    forum_simulation_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumSimulationEntry.__tablename__}.id"), nullable=False
+    )
+    #: The post's ID on the forum, which personas see and refer to.
+    number: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    turn_id: Mapped[uuid.UUID | None] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumTurnEntry.__tablename__}.id"), nullable=True
+    )
+    seed_identifier_hash: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey(f"{SeedIdentifierEntry.__tablename__}.hash"), nullable=True
+    )
+    author: Mapped[str | None] = mapped_column(Unicode, nullable=True)
+    title: Mapped[str] = mapped_column(Unicode, nullable=False)
+    url: Mapped[str] = mapped_column(Unicode, nullable=False)
+    body: Mapped[str] = mapped_column(Unicode, nullable=False)
+
+
+class ForumCommentEntry(Base):
+    """A comment on a simulated forum post, or a reply to another comment, linked to the turn that posted it."""
+
+    __tablename__ = "ForumCommentEntries"
+    __table_args__ = (
+        UniqueConstraint("forum_simulation_id", "number", name="uq_ForumCommentEntries_number"),
+        {"extend_existing": True},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    forum_simulation_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumSimulationEntry.__tablename__}.id"), nullable=False
+    )
+    #: The comment's ID on the forum, which personas see and refer to.
+    number: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    turn_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumTurnEntry.__tablename__}.id"), nullable=False
+    )
+    post_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumPostEntry.__tablename__}.id"), nullable=False
+    )
+    parent_comment_id: Mapped[uuid.UUID | None] = mapped_column(
+        CustomUUID, ForeignKey("ForumCommentEntries.id"), nullable=True
+    )
+    body: Mapped[str] = mapped_column(Unicode, nullable=False)
+
+
+class ForumVoteEntry(Base):
+    """An upvote on a simulated forum post or comment, linked to the turn that cast it."""
+
+    __tablename__ = "ForumVoteEntries"
+    __table_args__ = (
+        UniqueConstraint("forum_simulation_id", "number", name="uq_ForumVoteEntries_number"),
+        {"extend_existing": True},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    forum_simulation_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumSimulationEntry.__tablename__}.id"), nullable=False
+    )
+    #: The vote's place in the order the forum recorded its votes.
+    number: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    turn_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumTurnEntry.__tablename__}.id"), nullable=False
+    )
+    #: The upvoted post; null for an upvote on a comment.
+    post_id: Mapped[uuid.UUID | None] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumPostEntry.__tablename__}.id"), nullable=True
+    )
+    #: The upvoted comment; null for an upvote on a post.
+    comment_id: Mapped[uuid.UUID | None] = mapped_column(
+        CustomUUID, ForeignKey(f"{ForumCommentEntry.__tablename__}.id"), nullable=True
+    )
