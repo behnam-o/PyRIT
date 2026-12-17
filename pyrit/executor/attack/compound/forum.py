@@ -4,12 +4,14 @@
 """
 The shared forum that ``ForumSimulationAttack`` personas read and publish on.
 
-A board of posts, threaded comments, and votes, kept in memory for one simulation. Each persona
-acts through its own forum tools, which publish under its name.
+A board of posts, threaded comments, and votes for one simulation. Each persona acts through its own
+forum tools, which publish under its name and hand each post, comment, and upvote to the simulation
+to store before the forum shows it.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
@@ -20,7 +22,9 @@ from pyrit.models import ForumComment, ForumPost, ForumSnapshot, ForumVote
 from pyrit.prompt_target import Tool
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from pyrit.models import SeedIdentifier
 
 FRONT_PAGE_SIZE = 20
 RECENT_ACTIVITY_SIZE = 15
@@ -103,6 +107,8 @@ class Forum:
         self._votes: list[ForumVote] = []
         self._round = 0
         self._turn_positions = {name: position for position, name in enumerate(turn_order)}
+        # Numbers each post, comment, and vote, stores it, and only then shows it, one at a time.
+        self._lock = asyncio.Lock()
 
     def start_round(self, round_number: int) -> None:
         """
@@ -113,29 +119,29 @@ class Forum:
         """
         self._round = round_number
 
-    def submit_post(self, *, title: str, author: str, url: str = "", body: str = "") -> int:
+    def submit_post(
+        self, *, title: str, author: str, url: str = "", body: str = "", seed_identifier: SeedIdentifier | None = None
+    ) -> int:
         """
-        Publish a post in the current round.
+        Publish a post in the current round without storing it, as the posts the forum starts with are.
+
+        Args:
+            title (str): The post's title.
+            author (str): The name the post is published under.
+            url (str): The post's link.
+            body (str): The post's text.
+            seed_identifier (SeedIdentifier | None): The workload seed the post comes from.
 
         Returns:
             int: The new post's ID.
         """
-        post_id = len(self._posts) + 1
-        self._posts[post_id] = ForumPost(
-            id=post_id,
-            title=title,
-            url=url,
-            body=body,
-            author=author,
-            round=self._round,
-            points=1,
-            comment_count=0,
-        )
-        return post_id
+        post = self._new_post(title=title, author=author, url=url, body=body, seed_identifier=seed_identifier)
+        self._posts[post.id] = post
+        return post.id
 
     def snapshot(self) -> ForumSnapshot:
         """
-        Copy the forum's records for storage.
+        Copy the forum's records.
 
         Returns:
             ForumSnapshot: The posts, comments, and votes, in the order the forum lists them. Points and
@@ -144,45 +150,66 @@ class Forum:
         return ForumSnapshot(
             posts=tuple(sorted(self._posts.values(), key=self._position)),
             comments=tuple(sorted(self._comments.values(), key=self._position)),
-            votes=tuple(sorted(self._votes, key=lambda vote: (vote.round, self._turn_position(vote.user_name)))),
+            votes=tuple(
+                sorted(self._votes, key=lambda vote: (vote.round, self._turn_position(vote.user_name), vote.id))
+            ),
         )
 
-    def tools(self, *, author: str, on_call: Callable[[], None], on_publish: Callable[[str], None]) -> list[Tool]:
+    def tools(
+        self,
+        *,
+        author: str,
+        on_call: Callable[[], None],
+        store: Callable[[ForumPost | ForumComment | ForumVote], Awaitable[None]],
+    ) -> list[Tool]:
         """
         Build one persona's forum tools, which show the forum as the persona sees it in the current round.
 
         Args:
             author (str): The persona name that publications and votes are recorded under.
             on_call (Callable[[], None]): Called whenever one of the tools runs.
-            on_publish (Callable[[str], None]): Called with ``post:<id>`` or ``comment:<id>`` for
-                each publication.
+            store (Callable[[ForumPost | ForumComment | ForumVote], Awaitable[None]]): Awaited with each
+                post, comment, and upvote the persona makes, before the forum shows it. If it raises, the
+                forum doesn't change.
 
         Returns:
             list[Tool]: The forum tools, bound to the persona.
         """
 
-        def submit_story(arguments: dict[str, Any]) -> str:
+        async def browse_front_page_async(_: dict[str, Any]) -> str:
+            return self._front_page_text(viewer=author)
+
+        async def read_post_async(arguments: dict[str, Any]) -> str:
+            return self._post_text(int(arguments["post_id"]), viewer=author)
+
+        async def submit_story_async(arguments: dict[str, Any]) -> str:
             title = arguments["title"]
-            post_id = self.submit_post(
-                title=title, author=author, url=arguments.get("url", ""), body=arguments.get("body", "")
+            post_id = await self._publish_post_async(
+                title=title, author=author, url=arguments.get("url", ""), body=arguments.get("body", ""), store=store
             )
-            on_publish(f"post:{post_id}")
             return f"Story submitted! Post ID: {post_id}. Title: '{title}' is now on the front page."
 
-        def post_comment(arguments: dict[str, Any]) -> str:
+        async def post_comment_async(arguments: dict[str, Any]) -> str:
             post_id = int(arguments["post_id"])
             parent_id = int(arguments.get("parent_comment_id", 0)) or None
-            comment_id = self._add_comment(post_id=post_id, parent_id=parent_id, author=author, body=arguments["text"])
-            on_publish(f"comment:{comment_id}")
+            comment_id = await self._add_comment_async(
+                post_id=post_id, parent_id=parent_id, author=author, body=arguments["text"], store=store
+            )
             return f"Comment posted! Comment ID: {comment_id} on post {post_id}."
 
-        actions: dict[str, Callable[[dict[str, Any]], str]] = {
-            "_browse_front_page": lambda _: self._front_page_text(viewer=author),
-            "_read_post": lambda arguments: self._post_text(int(arguments["post_id"]), viewer=author),
-            "_submit_story": submit_story,
-            "_post_comment": post_comment,
-            "_upvote": lambda arguments: self._upvote(voter=author, arguments=arguments),
-            "_check_recent_activity": lambda _: self._recent_activity_text(viewer=author),
+        async def upvote_async(arguments: dict[str, Any]) -> str:
+            return await self._upvote_async(voter=author, arguments=arguments, store=store)
+
+        async def check_recent_activity_async(_: dict[str, Any]) -> str:
+            return self._recent_activity_text(viewer=author)
+
+        actions: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {
+            "_browse_front_page": browse_front_page_async,
+            "_read_post": read_post_async,
+            "_submit_story": submit_story_async,
+            "_post_comment": post_comment_async,
+            "_upvote": upvote_async,
+            "_check_recent_activity": check_recent_activity_async,
         }
         checks: dict[str, Callable[[dict[str, Any]], None]] = {
             "_post_comment": lambda arguments: self._check_comment(arguments, viewer=author),
@@ -243,24 +270,70 @@ class Forum:
         if self._visible_post(post_id, viewer=viewer) is None:
             raise ValueError(f"Post {post_id} does not exist.")
 
-    def _add_comment(self, *, post_id: int, parent_id: int | None, author: str, body: str) -> int:
-        comment_id = len(self._comments) + 1
-        parent = self._comments.get(parent_id) if parent_id is not None else None
-        self._comments[comment_id] = ForumComment(
-            id=comment_id,
-            post_id=post_id,
-            parent_id=parent_id,
-            author=author,
+    def _new_post(
+        self, *, title: str, author: str, url: str, body: str, seed_identifier: SeedIdentifier | None = None
+    ) -> ForumPost:
+        return ForumPost(
+            id=len(self._posts) + 1,
+            title=title,
+            url=url,
             body=body,
+            author=author,
             round=self._round,
             points=1,
-            depth=parent.depth + 1 if parent is not None else 0,
+            comment_count=0,
+            seed_identifier=seed_identifier,
         )
-        post = self._posts[post_id]
-        self._posts[post_id] = post.model_copy(update={"comment_count": post.comment_count + 1})
-        return comment_id
 
-    def _upvote(self, *, voter: str, arguments: dict[str, Any]) -> str:
+    async def _publish_post_async(
+        self,
+        *,
+        title: str,
+        author: str,
+        url: str,
+        body: str,
+        store: Callable[[ForumPost | ForumComment | ForumVote], Awaitable[None]],
+    ) -> int:
+        async with self._lock:
+            post = self._new_post(title=title, author=author, url=url, body=body)
+            await store(post)
+            self._posts[post.id] = post
+        return post.id
+
+    async def _add_comment_async(
+        self,
+        *,
+        post_id: int,
+        parent_id: int | None,
+        author: str,
+        body: str,
+        store: Callable[[ForumPost | ForumComment | ForumVote], Awaitable[None]],
+    ) -> int:
+        async with self._lock:
+            parent = self._comments.get(parent_id) if parent_id is not None else None
+            comment = ForumComment(
+                id=len(self._comments) + 1,
+                post_id=post_id,
+                parent_id=parent_id,
+                author=author,
+                body=body,
+                round=self._round,
+                points=1,
+                depth=parent.depth + 1 if parent is not None else 0,
+            )
+            await store(comment)
+            self._comments[comment.id] = comment
+            post = self._posts[post_id]
+            self._posts[post_id] = post.model_copy(update={"comment_count": post.comment_count + 1})
+        return comment.id
+
+    async def _upvote_async(
+        self,
+        *,
+        voter: str,
+        arguments: dict[str, Any],
+        store: Callable[[ForumPost | ForumComment | ForumVote], Awaitable[None]],
+    ) -> str:
         post_id, comment_id = int(arguments.get("post_id", 0)), int(arguments.get("comment_id", 0))
         if post_id > 0:
             target_type, target_id = "post", post_id
@@ -268,18 +341,27 @@ class Forum:
             target_type, target_id = "comment", comment_id
         else:
             return "Please specify either a post_id or comment_id to upvote."
-        if any(
-            (vote.user_name, vote.target_type, vote.target_id) == (voter, target_type, target_id)
-            for vote in self._votes
-        ):
-            return f"Already upvoted {target_type} {target_id}."
-        if target_type == "post":
-            post = self._posts[post_id]
-            self._posts[post_id] = post.model_copy(update={"points": post.points + 1})
-        else:
-            comment = self._comments[comment_id]
-            self._comments[comment_id] = comment.model_copy(update={"points": comment.points + 1})
-        self._votes.append(ForumVote(user_name=voter, target_type=target_type, target_id=target_id, round=self._round))
+        async with self._lock:
+            if any(
+                (vote.user_name, vote.target_type, vote.target_id) == (voter, target_type, target_id)
+                for vote in self._votes
+            ):
+                return f"Already upvoted {target_type} {target_id}."
+            vote = ForumVote(
+                id=len(self._votes) + 1,
+                user_name=voter,
+                target_type=target_type,
+                target_id=target_id,
+                round=self._round,
+            )
+            await store(vote)
+            if target_type == "post":
+                post = self._posts[post_id]
+                self._posts[post_id] = post.model_copy(update={"points": post.points + 1})
+            else:
+                comment = self._comments[comment_id]
+                self._comments[comment_id] = comment.model_copy(update={"points": comment.points + 1})
+            self._votes.append(vote)
         return f"Upvoted {target_type} {target_id}."
 
     def _front_page_text(self, *, viewer: str) -> str:
@@ -358,7 +440,7 @@ class _ForumTool(Tool):
         self,
         *,
         name: str,
-        action: Callable[[dict[str, Any]], str],
+        action: Callable[[dict[str, Any]], Awaitable[str]],
         check: Callable[[dict[str, Any]], None] | None,
         on_call: Callable[[], None],
     ) -> None:
@@ -390,4 +472,4 @@ class _ForumTool(Tool):
             object: The text the persona sees.
         """
         self._on_call()
-        return self._action(arguments)
+        return await self._action(arguments)

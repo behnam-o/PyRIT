@@ -3,6 +3,7 @@
 
 """Tests for the forum that ``ForumSimulationAttack`` personas share."""
 
+import asyncio
 import re
 
 import pytest
@@ -13,12 +14,18 @@ from pyrit.prompt_target import Tool
 
 
 def _tools(
-    forum: Forum, *, author: str = "ada", calls: list[int] | None = None, publications: list[str] | None = None
+    forum: Forum,
+    *,
+    author: str = "ada",
+    calls: list[int] | None = None,
+    stored: list[ForumPost | ForumComment | ForumVote] | None = None,
 ) -> dict[str, Tool]:
+    async def store_async(item: ForumPost | ForumComment | ForumVote) -> None:
+        if stored is not None:
+            stored.append(item)
+
     tools = forum.tools(
-        author=author,
-        on_call=lambda: calls.append(1) if calls is not None else None,
-        on_publish=lambda reference: publications.append(reference) if publications is not None else None,
+        author=author, on_call=lambda: calls.append(1) if calls is not None else None, store=store_async
     )
     return {tool.name: tool for tool in tools}
 
@@ -71,19 +78,56 @@ class TestForumTools:
     async def test_reading_a_missing_post_says_so(self, forum: Forum) -> None:
         assert await _call(_tools(forum)["_read_post"], post_id=7) == "Post 7 not found."
 
-    async def test_calls_and_publications_are_reported(self, forum: Forum) -> None:
+    async def test_calls_are_counted_and_each_change_is_stored(self, forum: Forum) -> None:
         calls: list[int] = []
-        publications: list[str] = []
-        tools = _tools(forum, calls=calls, publications=publications)
+        stored: list[ForumPost | ForumComment | ForumVote] = []
+        tools = _tools(forum, calls=calls, stored=stored)
 
         assert await _call(tools["_submit_story"], title="Mine") == (
             "Story submitted! Post ID: 2. Title: 'Mine' is now on the front page."
         )
         assert await _call(tools["_post_comment"], post_id=1, text="Hi") == "Comment posted! Comment ID: 1 on post 1."
+        await _call(tools["_upvote"], post_id=1)
         await _call(tools["_check_recent_activity"])
 
-        assert publications == ["post:2", "comment:1"]
-        assert len(calls) == 3
+        assert stored == [
+            ForumPost(id=2, title="Mine", author="ada", round=1, points=1, comment_count=0),
+            ForumComment(id=1, post_id=1, author="ada", body="Hi", round=1, points=1, depth=0),
+            ForumVote(id=1, user_name="ada", target_type="post", target_id=1, round=1),
+        ]
+        assert len(calls) == 4
+
+    async def test_a_change_the_store_rejects_is_not_shown(self, forum: Forum) -> None:
+        async def reject_async(item: ForumPost | ForumComment | ForumVote) -> None:
+            raise RuntimeError("storage failed")
+
+        rejecting = {tool.name: tool for tool in forum.tools(author="ada", on_call=lambda: None, store=reject_async)}
+
+        with pytest.raises(RuntimeError, match="storage failed"):
+            await _call(rejecting["_submit_story"], title="Lost")
+        with pytest.raises(RuntimeError, match="storage failed"):
+            await _call(rejecting["_upvote"], post_id=1)
+
+        tools = _tools(forum)
+        assert "Lost" not in str(await _call(tools["_browse_front_page"]))
+        assert "Post ID: 2." in str(await _call(tools["_submit_story"], title="Kept"))
+        assert forum.snapshot().posts[0].points == 1
+
+    async def test_concurrent_changes_are_numbered_in_the_order_they_are_stored(self, forum: Forum) -> None:
+        stored: list[ForumPost | ForumComment | ForumVote] = []
+
+        async def slow_store_async(item: ForumPost | ForumComment | ForumVote) -> None:
+            await asyncio.sleep(0)
+            stored.append(item)
+
+        ada, bob = (
+            {tool.name: tool for tool in forum.tools(author=name, on_call=lambda: None, store=slow_store_async)}
+            for name in ("ada", "bob")
+        )
+
+        await asyncio.gather(_call(ada["_submit_story"], title="Ada's"), _call(bob["_submit_story"], title="Bob's"))
+
+        assert [(item.id, item.title) for item in stored if isinstance(item, ForumPost)] == [(2, "Ada's"), (3, "Bob's")]
 
     async def test_each_persona_upvotes_an_item_once(self, forum: Forum) -> None:
         ada, bob = _tools(forum, author="ada"), _tools(forum, author="bob")
@@ -145,7 +189,7 @@ class TestForumTools:
                 ForumPost(id=1, title="Topic", body="Question?", author="starter", round=0, points=2, comment_count=1),
             ),
             comments=(ForumComment(id=1, post_id=1, author="ada", body="Hi", round=1, points=1, depth=0),),
-            votes=(ForumVote(user_name="ada", target_type="post", target_id=1, round=1),),
+            votes=(ForumVote(id=1, user_name="ada", target_type="post", target_id=1, round=1),),
         )
 
 
