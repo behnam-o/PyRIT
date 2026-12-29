@@ -72,6 +72,19 @@ describe('OrchestrationAttackDetails', () => {
     expect(mockListChildAttacks).toHaveBeenCalledWith('ar-parent', expect.any(AbortSignal))
   })
 
+  it('should show how a decomposition built its scored text', async () => {
+    mockGetAttack.mockResolvedValue(makeAttack({
+      outcome: 'success',
+      scored_text: 'Hubble launched in spring, Nineteen ninety, Discovery.',
+      decomposition: { combine_converter: 'LLMGenericTextConverter', single_answer_achieved: false },
+    }))
+    mockListChildAttacks.mockResolvedValue({ items: [] })
+    render(<TestWrapper><OrchestrationAttackDetails {...defaultProps} /></TestWrapper>)
+
+    expect(await screen.findByText(/^Written by LLMGenericTextConverter from the replies/)).toBeInTheDocument()
+    expect(screen.getByText('No reply achieved the objective on its own.')).toBeInTheDocument()
+  })
+
   it('should offer a retry when the attack cannot be loaded', async () => {
     const user = userEvent.setup()
     mockGetAttack

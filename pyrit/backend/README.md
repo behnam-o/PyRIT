@@ -1026,7 +1026,9 @@ oldest first; an unsaved attack returns 404 and a non-UUID ID returns 422.
 result ran other attacks instead of holding a conversation. When an attack's objective
 score judged text that is not one of its messages, such as a decomposition's combined
 answer, single-attack responses such as `GET /api/attacks/{attack_result_id}` return it as
-`scored_text`. Lists leave it unset.
+`scored_text`. For a decomposition, they also return `decomposition`: the converter that
+wrote that text, and whether any one step's reply achieved the objective on its own.
+Lists leave both unset.
 
 ### Scenario result artifacts
 

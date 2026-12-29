@@ -54,7 +54,12 @@ from pyrit.backend.models import (
     UpdateMainConversationRequest,
     UpdateMainConversationResponse,
 )
-from pyrit.backend.models.attacks import AttackMetadata, ChildAttackListResponse, SaveConversationRequest
+from pyrit.backend.models.attacks import (
+    AttackMetadata,
+    ChildAttackListResponse,
+    DecompositionView,
+    SaveConversationRequest,
+)
 from pyrit.backend.models.message_sends import MessageSendRequest, MessageSendStatus
 from pyrit.backend.services.chat_scoring_service import ConversationScoring, get_chat_scoring_service
 from pyrit.backend.services.component_lifecycle import release_component_async
@@ -554,6 +559,7 @@ class AttackService:
             in_progress=in_progress,
             child_count=child_counts.get(ar.attack_result_id, 0),
             scored_text=await self._read_scored_text_async(score=ar.last_score),
+            decomposition=DecompositionView.from_metadata(ar.metadata),
         )
 
     async def _read_scored_text_async(self, *, score: Score | None) -> str | None:

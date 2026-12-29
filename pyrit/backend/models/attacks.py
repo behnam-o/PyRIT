@@ -10,6 +10,7 @@ This is the attack-centric API design where every user interaction targets a mod
 
 import copy
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self, cast
 
@@ -43,6 +44,7 @@ from pyrit.models import (
     ComponentIdentifier,
     ConversationReference,
     ConversationSummary,
+    DecompositionResultMetadata,
     Message,
     MessagePiece,
     PromptDataType,
@@ -237,6 +239,31 @@ class MessageView(Message[MessagePieceView]):
         return self.message_pieces[0].timestamp if self.message_pieces else datetime.now(UTC)
 
 
+class DecompositionView(BaseModel):
+    """How a decomposition built the text its objective score judged, and what it checked beside it."""
+
+    combine_converter: str | None = Field(
+        default=None,
+        description="The converter that wrote the scored text from the step replies; None if they were joined as is",
+    )
+    single_answer_achieved: bool | None = Field(
+        default=None, description="When checked, whether any one step's reply alone achieved the objective"
+    )
+
+    @classmethod
+    def from_metadata(cls, metadata: Mapping[str, Any]) -> Self | None:
+        """
+        Read the view from an attack result's metadata.
+
+        Returns:
+            Self | None: The view, or None when the result is not a decomposition's.
+        """
+        if DecompositionResultMetadata.METADATA_KEY not in metadata:
+            return None
+        record = DecompositionResultMetadata.from_metadata(metadata)
+        return cls(combine_converter=record.combine_converter, single_answer_achieved=record.single_answer_achieved)
+
+
 class AttackSummary(AttackResult[MessagePieceView, ScoreView]):
     """
     API view of a ``pyrit.models.AttackResult``.
@@ -279,6 +306,10 @@ class AttackSummary(AttackResult[MessagePieceView, ScoreView]):
             "The text the objective score judged when it is not one of the attack's messages, such as a "
             "decomposition's combined answer. Set on single-attack responses, not on lists."
         ),
+    )
+    decomposition: DecompositionView | None = Field(
+        default=None,
+        description="How a decomposition built its scored text. Set on single-attack responses, not on lists.",
     )
 
     @computed_field

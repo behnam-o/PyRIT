@@ -58,5 +58,5 @@ export const useOrchestrationAttackDetailsStyles = makeStyles({
     flexDirection: 'column',
     gap: tokens.spacingVerticalM,
   },
-  retry: { ...mobileTouchTarget },
+  touchTarget: { ...mobileTouchTarget },
 })

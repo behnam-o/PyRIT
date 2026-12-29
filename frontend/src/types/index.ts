@@ -1321,6 +1321,14 @@ export interface AttackAnalyticsViewState {
   readonly denominator: AttackAnalyticsDenominator
 }
 
+/** How a decomposition built the text its objective score judged, and what it checked beside it. */
+export interface DecompositionView {
+  /** The converter that wrote the scored text from the step replies; null when they were joined as is. */
+  combine_converter?: string | null
+  /** When checked, whether any one step's reply alone achieved the objective. */
+  single_answer_achieved?: boolean | null
+}
+
 export interface AttackSummary {
   attack_result_id: string
   conversation_id: string
@@ -1351,6 +1359,8 @@ export interface AttackSummary {
   child_count?: number
   /** The text the objective score judged when it is not one of the attack's messages; set on single-attack reads. */
   scored_text?: string | null
+  /** How a decomposition built its scored text; set on single-attack reads. */
+  decomposition?: DecompositionView | null
   manual_continuation?: ManualContinuation | null
   last_score?: BackendScore | null
   last_response?: BackendMessagePiece | null

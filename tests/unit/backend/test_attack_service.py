@@ -38,6 +38,7 @@ from pyrit.backend.models import (
     UpdateMainConversationRequest,
 )
 from pyrit.backend.models.attacks import (
+    DecompositionView,
     SaveConversationRequest,
 )
 from pyrit.backend.services import (
@@ -75,6 +76,7 @@ from pyrit.models import (
     ConversationReference,
     ConversationStats,
     ConversationType,
+    DecompositionResultMetadata,
     Message,
     MessagePiece,
     Operation,
@@ -141,16 +143,29 @@ async def test_child_attacks_are_listed_under_the_attack_that_ran_them_async(sql
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_single_attack_read_includes_the_text_its_score_judged_async(sqlite_instance) -> None:
+async def test_single_attack_read_includes_the_scored_text_and_how_it_was_built_async(sqlite_instance) -> None:
     score = Score(score_value="true", score_type="true_false", scorable=ContentScorable(value="Hubble, spring 1990."))
     await sqlite_instance.add_scores_to_memory_async(scores=[score])
-    attack = AttackResult(conversation_id="", objective="Write a haiku", automated_score=score)
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    built = DecompositionResultMetadata(
+        combine_converter="LLMGenericTextConverter", answer="Hubble, spring 1990.", single_answer_achieved=False
+    )
+    attack = AttackResult(
+        conversation_id="", objective="Write a haiku", automated_score=score, metadata=built.to_metadata()
+    )
+    plain = AttackResult(conversation_id="main", objective="Say hi")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack, plain])
+    service = AttackService()
 
-    summary = await AttackService().get_attack_async(attack_result_id=attack.attack_result_id)
+    summary = await service.get_attack_async(attack_result_id=attack.attack_result_id)
+    plain_summary = await service.get_attack_async(attack_result_id=plain.attack_result_id)
 
     assert summary is not None
     assert summary.scored_text == "Hubble, spring 1990."
+    assert summary.decomposition == DecompositionView(
+        combine_converter="LLMGenericTextConverter", single_answer_achieved=False
+    )
+    assert plain_summary is not None
+    assert plain_summary.decomposition is None
 
 
 @pytest.mark.usefixtures("patch_central_database")

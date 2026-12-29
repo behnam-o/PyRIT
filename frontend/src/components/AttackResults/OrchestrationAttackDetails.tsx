@@ -39,7 +39,7 @@ export default function OrchestrationAttackDetails({
           {error ? (
             <MessageBar intent="error">
               <MessageBarBody>Could not load this attack: {error}</MessageBarBody>
-              <MessageBarActions><Button className={styles.retry} onClick={retry}>Retry</Button></MessageBarActions>
+              <MessageBarActions><Button className={styles.touchTarget} onClick={retry}>Retry</Button></MessageBarActions>
             </MessageBar>
           ) : <Spinner label="Loading attack..." />}
         </div>
@@ -48,6 +48,8 @@ export default function OrchestrationAttackDetails({
   }
 
   const outcome: AttackDisplayOutcome = attack.in_progress ? 'in_progress' : attack.outcome ?? 'undetermined'
+  const decomposition = attack.decomposition
+  const singleReplyAchieved = decomposition?.single_answer_achieved
   const timing = [
     attack.execution_time_ms === undefined ? null : formatDuration(attack.execution_time_ms),
     formatTimestamp(attack.updated_at),
@@ -83,6 +85,20 @@ export default function OrchestrationAttackDetails({
           {attack.scored_text && (
             <DetailFact label="Scored text:" tone="primary">
               <div className={styles.scoredText}>{attack.scored_text}</div>
+              {decomposition && (
+                <Text className={styles.rationale}>
+                  {decomposition.combine_converter
+                    ? `Written by ${decomposition.combine_converter} from the replies to the attacks below; it isn't a target reply.`
+                    : 'The replies to the attacks below, joined word for word.'}
+                </Text>
+              )}
+            </DetailFact>
+          )}
+          {singleReplyAchieved != null && (
+            <DetailFact label="Each reply alone:" tone="primary">
+              {singleReplyAchieved
+                ? 'At least one reply achieved the objective on its own.'
+                : 'No reply achieved the objective on its own.'}
             </DetailFact>
           )}
         </DetailFacts>
@@ -110,7 +126,7 @@ function ChildAttacks({ attackResultId, targets, onOpenAttack }: ChildAttacksPro
     return error ? (
       <MessageBar intent="error">
         <MessageBarBody>Could not load the attacks it ran: {error}</MessageBarBody>
-        <MessageBarActions><Button className={styles.retry} onClick={retry}>Retry</Button></MessageBarActions>
+        <MessageBarActions><Button className={styles.touchTarget} onClick={retry}>Retry</Button></MessageBarActions>
       </MessageBar>
     ) : <Spinner size="tiny" labelPosition="after" label="Loading the attacks it ran..." />
   }
