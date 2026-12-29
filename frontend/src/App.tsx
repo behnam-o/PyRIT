@@ -46,8 +46,9 @@ import {
 import type { ScenarioHistoryFilters } from './components/History/scenarioHistoryFilters'
 import type { ViewName } from './components/Sidebar/Navigation'
 import type {
-  AttackMetadata, AttackOutcome, AttackSummary, BackendScore, Operation, TargetInfo, TargetInstance, TargetReference,
-  AttackConversationReferencesView, ConversationMessagesResponse, ScenarioActiveConversation, UserPreferences,
+  AttackMetadata, AttackOutcome, AttackResultRole, AttackSummary, BackendScore, Operation, TargetInfo, TargetInstance,
+  TargetReference, AttackConversationReferencesView, ConversationMessagesResponse, ScenarioActiveConversation,
+  UserPreferences,
 } from './types'
 import {
   resolveTargetReference,
@@ -90,6 +91,7 @@ import {
 // Screens load on first visit, so the startup bundle carries only the layout and Home. After
 // startup, a few likely next screens are fetched in the background with the same loaders.
 const ChatWindow = lazy(screenLoaders.chatWindow)
+const OrchestrationAttackDetails = lazy(screenLoaders.orchestrationAttackDetails)
 const TargetConfig = lazy(screenLoaders.targetConfig)
 const ConverterRegistry = lazy(screenLoaders.converterRegistry)
 const TechniqueRegistry = lazy(screenLoaders.techniqueRegistry)
@@ -232,6 +234,8 @@ interface LoadedAttack {
   recordedConversations?: ScenarioActiveConversation[] | undefined
   manualContinuation?: ManualContinuation | null
   lastResponseMessagePieceId: string | null
+  /** An orchestration result ran other attacks instead of holding a conversation, so it has no chat. */
+  resultRole?: AttackResultRole
   status: AttackLoadStatus
 }
 
@@ -261,6 +265,7 @@ function savedAttackFields(attack: AttackMetadata): SavedAttackFields {
     recordedConversations: undefined,
     manualContinuation: attack.manual_continuation ?? null,
     lastResponseMessagePieceId: attack.last_response_message_piece_id,
+    resultRole: attack.result_role ?? 'unknown',
   }
 }
 
@@ -1013,6 +1018,13 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       onViewAttack={isEvidenceConversationMissing && routeAttackId ? () => {
         void navigate(attackRoutePath(routeAttackId, scenarioResultId), { state: location.state as unknown })
       } : undefined}
+    />
+  ) : readyAttack?.resultRole === 'orchestration' ? (
+    <OrchestrationAttackDetails
+      key={readyAttack.id}
+      attackResultId={readyAttack.id}
+      targets={registry.targets}
+      onOpenAttack={handleOpenAttack}
     />
   ) : (
     <ChatWindow

@@ -55,6 +55,8 @@ function buildListParams(filters: HistoryFilters, pageCursor: string | undefined
   if (filters.operator.length > 0) params.operator = filters.operator
   if (filters.operationId.length > 0) params.operation_id = filters.operationId
   params.include_scenario_attacks = filters.includeScenarioAttacks
+  // An attack another attack ran, such as a decomposition's step, is listed under it.
+  params.include_child_attacks = false
   if (labelParams.length > 0) params.label = labelParams
   return params
 }

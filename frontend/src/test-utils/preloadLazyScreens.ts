@@ -3,6 +3,7 @@
 // inside the test timeout. Importing this file loads the screens with the test file instead.
 // Keep this list in step with screenLoaders.ts; screenLoaders.test.ts checks that it does.
 import '@/components/Chat/ChatWindow'
+import '@/components/AttackResults/OrchestrationAttackDetails'
 import '@/components/Config/TargetConfig'
 import '@/components/Registry/ConverterRegistry'
 import '@/components/Registry/TechniqueRegistry'

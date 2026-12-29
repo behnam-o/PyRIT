@@ -2580,6 +2580,47 @@ async def test_get_attack_results_can_exclude_scenario_attacks(sqlite_instance: 
     assert [result.conversation_id for result in manual_results] == ["manual"]
 
 
+@pytest.mark.parametrize("limit", [None, 10])
+@pytest.mark.parametrize("result_selection", list(AttackResultSelection))
+async def test_get_attack_results_can_exclude_child_attacks(
+    sqlite_instance: MemoryInterface, limit: int | None, result_selection: AttackResultSelection
+) -> None:
+    """Top-level queries exclude attacks with a saved parent but keep attacks whose parent was never saved."""
+    parent = create_attack_result("parent", 1)
+    child = create_attack_result("child", 2)
+    child.parent_attack_result_id = parent.attack_result_id
+    orphan = create_attack_result("orphan", 3)
+    orphan.parent_attack_result_id = str(uuid.uuid4())
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, child, orphan])
+
+    top_level = await sqlite_instance.get_attack_results_async(
+        include_child_attacks=False, result_selection=result_selection, limit=limit
+    )
+    children = await sqlite_instance.get_attack_results_async(parent_attack_result_id=parent.attack_result_id)
+
+    assert {result.conversation_id for result in top_level} == {"parent", "orphan"}
+    assert [(result.conversation_id, result.parent_attack_result_id) for result in children] == [
+        ("child", parent.attack_result_id)
+    ]
+
+
+async def test_get_child_attack_result_counts_counts_only_parents_with_children(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    parent = create_attack_result("parent", 1)
+    children = [create_attack_result(f"child_{index}", index) for index in range(2)]
+    for child in children:
+        child.parent_attack_result_id = parent.attack_result_id
+    childless = create_attack_result("childless", 3)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, childless, *children])
+
+    counts = await sqlite_instance.get_child_attack_result_counts_async(
+        parent_attack_result_ids=[parent.attack_result_id, childless.attack_result_id]
+    )
+
+    assert counts == {parent.attack_result_id: 2}
+
+
 # ============================================================================
 # Unique attack class and converter class name tests
 # ============================================================================

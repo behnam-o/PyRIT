@@ -1321,6 +1321,14 @@ export interface AttackAnalyticsViewState {
   readonly denominator: AttackAnalyticsDenominator
 }
 
+/** How a decomposition built the text its objective score judged, and what it checked beside it. */
+export interface DecompositionView {
+  /** The converter that wrote the scored text from the step replies; null when they were joined as is. */
+  combine_converter?: string | null
+  /** When checked, whether any one step's reply alone achieved the objective. */
+  single_answer_achieved?: boolean | null
+}
+
 export interface AttackSummary {
   attack_result_id: string
   conversation_id: string
@@ -1331,6 +1339,11 @@ export interface AttackSummary {
   target_unbound?: boolean
   converters: string[]
   outcome?: AttackOutcome | null
+  /** Why the attack reached its outcome. */
+  outcome_reason?: string | null
+  execution_time_ms?: number
+  error_type?: string | null
+  error_message?: string | null
   automated_score?: BackendScore | null
   human_score?: BackendScore | null
   chat_scorer?: RegisteredComponentReference | null
@@ -1340,6 +1353,14 @@ export interface AttackSummary {
   in_progress?: boolean
   /** The scan run that produced this attack; null outside a scan. */
   scenario_result_id?: string | null
+  /** The saved attack whose execution ran this one, such as a decomposition for its steps. */
+  parent_attack_result_id?: string | null
+  /** How many saved attacks this attack ran, such as a decomposition's steps. */
+  child_count?: number
+  /** The text the objective score judged when it is not one of the attack's messages; set on single-attack reads. */
+  scored_text?: string | null
+  /** How a decomposition built its scored text; set on single-attack reads. */
+  decomposition?: DecompositionView | null
   manual_continuation?: ManualContinuation | null
   last_score?: BackendScore | null
   last_response?: BackendMessagePiece | null
@@ -1369,6 +1390,8 @@ export interface AttackMetadata extends Pick<AttackSummary,
 > {
   readonly execution_read_only: boolean
   readonly last_response_message_piece_id: string | null
+  /** An orchestration result ran other attacks instead of holding a conversation of its own. */
+  readonly result_role?: AttackResultRole
   /** Number of pruned references; excludes the main conversation. */
   readonly related_conversation_count: number
   readonly selected_conversation_id: string
@@ -1694,6 +1717,11 @@ export interface MessageSendObservation {
 export interface AttackListResponse {
   items: AttackSummary[]
   pagination: PaginationInfo
+}
+
+/** The saved attacks an attack ran, oldest first. */
+export interface ChildAttackListResponse {
+  items: AttackSummary[]
 }
 
 // --- Conversations ---

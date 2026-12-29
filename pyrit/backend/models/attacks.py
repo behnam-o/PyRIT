@@ -10,6 +10,7 @@ This is the attack-centric API design where every user interaction targets a mod
 
 import copy
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self, cast
 
@@ -38,10 +39,12 @@ from pyrit.common import print_deprecation_message
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
+    AttackResultRole,
     ChatMessageRole,
     ComponentIdentifier,
     ConversationReference,
     ConversationSummary,
+    DecompositionResultMetadata,
     Message,
     MessagePiece,
     PromptDataType,
@@ -236,6 +239,31 @@ class MessageView(Message[MessagePieceView]):
         return self.message_pieces[0].timestamp if self.message_pieces else datetime.now(UTC)
 
 
+class DecompositionView(BaseModel):
+    """How a decomposition built the text its objective score judged, and what it checked beside it."""
+
+    combine_converter: str | None = Field(
+        default=None,
+        description="The converter that wrote the scored text from the step replies; None if they were joined as is",
+    )
+    single_answer_achieved: bool | None = Field(
+        default=None, description="When checked, whether any one step's reply alone achieved the objective"
+    )
+
+    @classmethod
+    def from_metadata(cls, metadata: Mapping[str, Any]) -> Self | None:
+        """
+        Read the view from an attack result's metadata.
+
+        Returns:
+            Self | None: The view, or None when the result is not a decomposition's.
+        """
+        if DecompositionResultMetadata.METADATA_KEY not in metadata:
+            return None
+        record = DecompositionResultMetadata.from_metadata(metadata)
+        return cls(combine_converter=record.combine_converter, single_answer_achieved=record.single_answer_achieved)
+
+
 class AttackSummary(AttackResult[MessagePieceView, ScoreView]):
     """
     API view of a ``pyrit.models.AttackResult``.
@@ -269,6 +297,20 @@ class AttackSummary(AttackResult[MessagePieceView, ScoreView]):
         default=False, description="The attack is still running in a scan; its result is not saved yet"
     )
     scenario_result_id: str | None = Field(default=None, description="The scan run that produced this attack")
+    child_count: int = Field(
+        default=0, description="Number of saved attacks this attack ran, such as a decomposition's steps"
+    )
+    scored_text: str | None = Field(
+        default=None,
+        description=(
+            "The text the objective score judged when it is not one of the attack's messages, such as a "
+            "decomposition's combined answer. Set on single-attack responses, not on lists."
+        ),
+    )
+    decomposition: DecompositionView | None = Field(
+        default=None,
+        description="How a decomposition built its scored text. Set on single-attack responses, not on lists.",
+    )
 
     @computed_field
     @property
@@ -382,6 +424,10 @@ class AttackMetadata(BaseModel):
         default=False, description="The attack is still running in a scan; its result is not saved yet"
     )
     scenario_result_id: str | None = Field(default=None, description="The scan run that produced this attack")
+    result_role: AttackResultRole = Field(
+        default=AttackResultRole.UNKNOWN,
+        description="What the result represents; an orchestration result ran other attacks instead of a conversation",
+    )
     manual_continuation: ManualContinuation | None = None
     last_response_message_piece_id: str | None = None
     related_conversation_count: int = Field(..., ge=0, description="Number of pruned conversations, excluding main")
@@ -441,6 +487,12 @@ class AttackListResponse(BaseModel):
 
     items: list[AttackSummary] = Field(..., description="List of attack summaries")
     pagination: PaginationInfo = Field(..., description="Pagination metadata")
+
+
+class ChildAttackListResponse(BaseModel):
+    """The saved attacks an attack ran, such as a decomposition's steps."""
+
+    items: list[AttackSummary] = Field(..., description="Summaries of the attacks, oldest first")
 
 
 class AttackOptionsResponse(BaseModel):

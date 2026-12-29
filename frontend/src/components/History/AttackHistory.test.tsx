@@ -1088,6 +1088,7 @@ describe('AttackHistory', () => {
     expect(mockedAttacksApi.listAttacks).toHaveBeenCalledWith({
       limit: 25,
       include_scenario_attacks: true,
+      include_child_attacks: false,
     })
   })
 

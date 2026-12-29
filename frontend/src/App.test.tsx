@@ -478,6 +478,13 @@ jest.mock("./components/Configuration/Configuration", () => ({
   default: () => <div data-testid="configuration">Configuration</div>,
 }));
 
+jest.mock("./components/AttackResults/OrchestrationAttackDetails", () => ({
+  __esModule: true,
+  default: ({ attackResultId }: { attackResultId: string }) => (
+    <section aria-label="Orchestration attack details">{attackResultId}</section>
+  ),
+}));
+
 jest.mock("./components/Analytics/AnalyticsPage", () => {
   const { useLocation } = jest.requireActual<typeof import("react-router")>("react-router");
   function MockAnalyticsPage({ onOpenAttack }: { onOpenAttack: (id: string) => void }) {
@@ -1694,6 +1701,21 @@ describe("App", () => {
     );
     await waitFor(() => expect(mockGetAttack).toHaveBeenCalledWith("ar-home-attack"));
     await waitFor(() => expect(screen.getByTestId("conversation-id")).toHaveTextContent("home-conv-1"));
+  });
+
+  it("shows an attack that ran other attacks as details instead of a chat", async () => {
+    mockGetAttack.mockResolvedValue({
+      attack_result_id: "ar-decomposition",
+      conversation_id: "",
+      labels: {},
+      result_role: "orchestration",
+    });
+    renderApp("/attack/chat/ar-decomposition");
+
+    expect(await screen.findByRole("region", { name: "Orchestration attack details" })).toHaveTextContent(
+      "ar-decomposition"
+    );
+    expect(screen.queryByTestId("chat-window")).not.toBeInTheDocument();
   });
 
   it("navigates to the registry from the home view", async () => {

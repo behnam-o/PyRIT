@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Self, TypeVar, assert_never, overload
 
-from pyrit.common.attack_result_scope import attack_result_id_scope
+from pyrit.common.attack_result_scope import attack_result_id_scope, get_current_attack_result_id
 from pyrit.common.logger import logger
 from pyrit.exceptions import (
     get_retry_collector,
@@ -267,6 +267,10 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
 
     # ID of the AttackResult this execution produces. Allocated when execution starts.
     _attack_result_id: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    # ID of the AttackResult produced by the execution that runs this one, such as a compound
+    # attack's. Read from that execution's scope when execution starts; None at the top level.
+    _parent_attack_result_id: str | None = field(default=None, init=False, repr=False, compare=False)
 
     # Role of the AttackResult this execution produces. Copied from the strategy's
     # ``RESULT_ROLE`` when execution starts, so success and error results both carry it.
@@ -565,8 +569,9 @@ class _DefaultAttackStrategyEventHandler(StrategyEventHandler[AttackStrategyCont
         """
         Copy attribution from the AttackContext onto the AttackResult.
 
-        Always writes a fixed-schema ``attribution_data`` dict recording
-        ``result_role``, the producing strategy's ``RESULT_ROLE``, so standalone
+        Always records ``parent_attack_result_id``, the result of the attack execution
+        that ran this one, if any, and writes a fixed-schema ``attribution_data`` dict
+        recording ``result_role``, the producing strategy's ``RESULT_ROLE``, so standalone
         results are classified too. When ``context._attribution`` (an
         ``AttackResultAttribution`` set by the AttackExecutor when an upstream
         orchestrator supplied a factory) is present, also writes
@@ -580,6 +585,7 @@ class _DefaultAttackStrategyEventHandler(StrategyEventHandler[AttackStrategyCont
         """
         attribution = context._attribution
         result.operation_id = context.params.operation_id
+        result.parent_attack_result_id = context._parent_attack_result_id
         if context._atomic_attack_identifier is not None:
             result.atomic_attack_identifier = context._atomic_attack_identifier
         result.metadata.update(context._result_metadata)
@@ -1222,6 +1228,8 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(
             attack_identifier=self.get_identifier()
         )
+        # Read before this execution opens its own scope, which replaces the enclosing execution's ID.
+        context._parent_attack_result_id = get_current_attack_result_id()
         context._attack_result_id = str(uuid.uuid4())
         context._result_role = self.RESULT_ROLE
         lifecycle = _ObjectiveTargetConversationLifecycle(

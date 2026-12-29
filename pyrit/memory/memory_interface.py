@@ -766,6 +766,7 @@ class _AttackResultQuery:
     converter_classes_match: Literal["all", "any"] = "all"
     has_converters: bool | None = None
     include_scenario_attacks: bool = True
+    include_child_attacks: bool = True
     labels: Mapping[str, str | Sequence[str]] | None = None
     operator: str | Sequence[str] | None = None
     operation: str | Sequence[str] | None = None
@@ -773,6 +774,7 @@ class _AttackResultQuery:
     targeted_harm_categories: Sequence[str] | None = None
     identifier_filters: Sequence[IdentifierFilter] | None = None
     scenario_result_id: str | None = None
+    parent_attack_result_id: str | None = None
     result_selection: AttackResultSelection = AttackResultSelection.LATEST_PER_CONVERSATION
     min_turns: int | None = None
     max_turns: int | None = None
@@ -9079,6 +9081,7 @@ class MemoryInterface(abc.ABC):
         converter_classes_match: Literal["all", "any"] = "all",
         has_converters: bool | None = None,
         include_scenario_attacks: bool = True,
+        include_child_attacks: bool = True,
         labels: Mapping[str, str | Sequence[str]] | None = None,
         operator: str | Sequence[str] | None = None,
         operation: str | Sequence[str] | None = None,
@@ -9086,6 +9089,7 @@ class MemoryInterface(abc.ABC):
         targeted_harm_categories: Sequence[str] | None = None,
         identifier_filters: Sequence[IdentifierFilter] | None = None,
         scenario_result_id: str | None = None,
+        parent_attack_result_id: str | None = None,
         result_selection: AttackResultSelection = AttackResultSelection.LATEST_PER_CONVERSATION,
         min_turns: int | None = None,
         max_turns: int | None = None,
@@ -9128,6 +9132,9 @@ class MemoryInterface(abc.ABC):
                 only attacks that used no converters. ``None`` applies no filter. Defaults to None.
             include_scenario_attacks (bool, optional): Whether to include attacks created as part
                 of scenario runs. Defaults to ``True``.
+            include_child_attacks (bool, optional): Whether to include attacks that another saved
+                attack ran, such as a decomposition's steps. An attack whose parent was never
+                saved is always included. Defaults to ``True``.
             labels (Mapping[str, str | Sequence[str]] | None, optional): Filter results
                 by arbitrary attack labels. The legacy ``operator`` and ``operation`` aliases
                 are accepted through PyRIT 1.3 and normalized to dedicated filters. Entries
@@ -9152,6 +9159,8 @@ class MemoryInterface(abc.ABC):
                 specific scenario via the ``AttackResultEntry.attribution_parent_id`` foreign key.
                 Combined with ``outcome=AttackOutcome.ERROR`` this is the replacement for the
                 removed per-scenario error_attack_result_ids manifest. Defaults to None.
+            parent_attack_result_id (str | None, optional): Filter to the attack results that this
+                attack result's execution ran. Defaults to None.
             result_selection (AttackResultSelection): Whether to return every distinct result ID
                 or only the newest matching result per conversation. Defaults to
                 ``LATEST_PER_CONVERSATION`` for compatibility. ``ALL_RESULTS`` preserves
@@ -9196,6 +9205,7 @@ class MemoryInterface(abc.ABC):
             converter_classes_match=converter_classes_match,
             has_converters=has_converters,
             include_scenario_attacks=include_scenario_attacks,
+            include_child_attacks=include_child_attacks,
             labels=labels,
             operator=operator,
             operation=operation,
@@ -9203,6 +9213,7 @@ class MemoryInterface(abc.ABC):
             targeted_harm_categories=targeted_harm_categories,
             identifier_filters=identifier_filters,
             scenario_result_id=scenario_result_id,
+            parent_attack_result_id=parent_attack_result_id,
             result_selection=result_selection,
             min_turns=min_turns,
             max_turns=max_turns,
@@ -9313,6 +9324,17 @@ class MemoryInterface(abc.ABC):
             conditions.append(AttackResultEntry.attribution_parent_id == uuid.UUID(query.scenario_result_id))
         elif not query.include_scenario_attacks:
             conditions.append(AttackResultEntry.attribution_parent_id.is_(None))
+        if query.parent_attack_result_id:
+            conditions.append(AttackResultEntry.parent_attack_result_id == uuid.UUID(query.parent_attack_result_id))
+        elif not query.include_child_attacks:
+            # A child whose parent was never saved, such as one of an interrupted attack, stays listed.
+            parent = aliased(AttackResultEntry)
+            conditions.append(
+                or_(
+                    AttackResultEntry.parent_attack_result_id.is_(None),
+                    ~select(parent.id).where(parent.id == AttackResultEntry.parent_attack_result_id).exists(),
+                )
+            )
         return conditions
 
     @staticmethod
@@ -14239,6 +14261,7 @@ class MemoryInterface(abc.ABC):
         converter_classes_match: Literal["all", "any"] = "all",
         has_converters: bool | None = None,
         include_scenario_attacks: bool = True,
+        include_child_attacks: bool = True,
         labels: Mapping[str, str | Sequence[str]] | None = None,
         operator: str | Sequence[str] | None = None,
         operation: str | Sequence[str] | None = None,
@@ -14246,6 +14269,7 @@ class MemoryInterface(abc.ABC):
         targeted_harm_categories: Sequence[str] | None = None,
         identifier_filters: Sequence[IdentifierFilter] | None = None,
         scenario_result_id: str | None = None,
+        parent_attack_result_id: str | None = None,
         result_selection: AttackResultSelection = AttackResultSelection.LATEST_PER_CONVERSATION,
         min_turns: int | None = None,
         max_turns: int | None = None,
@@ -14278,6 +14302,7 @@ class MemoryInterface(abc.ABC):
             converter_classes_match=converter_classes_match,
             has_converters=has_converters,
             include_scenario_attacks=include_scenario_attacks,
+            include_child_attacks=include_child_attacks,
             labels=labels,
             operator=operator,
             operation=operation,
@@ -14285,6 +14310,7 @@ class MemoryInterface(abc.ABC):
             targeted_harm_categories=targeted_harm_categories,
             identifier_filters=identifier_filters,
             scenario_result_id=scenario_result_id,
+            parent_attack_result_id=parent_attack_result_id,
             result_selection=result_selection,
             min_turns=min_turns,
             max_turns=max_turns,
@@ -14308,6 +14334,7 @@ class MemoryInterface(abc.ABC):
         converter_classes_match: Literal["all", "any"] = "all",
         has_converters: bool | None = None,
         include_scenario_attacks: bool = True,
+        include_child_attacks: bool = True,
         labels: Mapping[str, str | Sequence[str]] | None = None,
         operator: str | Sequence[str] | None = None,
         operation: str | Sequence[str] | None = None,
@@ -14315,6 +14342,7 @@ class MemoryInterface(abc.ABC):
         targeted_harm_categories: Sequence[str] | None = None,
         identifier_filters: Sequence[IdentifierFilter] | None = None,
         scenario_result_id: str | None = None,
+        parent_attack_result_id: str | None = None,
         result_selection: AttackResultSelection = AttackResultSelection.LATEST_PER_CONVERSATION,
         min_turns: int | None = None,
         max_turns: int | None = None,
@@ -14357,6 +14385,9 @@ class MemoryInterface(abc.ABC):
                 only attacks that used no converters. ``None`` applies no filter. Defaults to None.
             include_scenario_attacks (bool, optional): Whether to include attacks created as part
                 of scenario runs. Defaults to ``True``.
+            include_child_attacks (bool, optional): Whether to include attacks that another saved
+                attack ran, such as a decomposition's steps. An attack whose parent was never
+                saved is always included. Defaults to ``True``.
             labels (Mapping[str, str | Sequence[str]] | None, optional): Filter results
                 by arbitrary attack labels. The legacy ``operator`` and ``operation`` aliases
                 are accepted through PyRIT 1.3 and normalized to dedicated filters. Entries
@@ -14381,6 +14412,8 @@ class MemoryInterface(abc.ABC):
                 specific scenario via the ``AttackResultEntry.attribution_parent_id`` foreign key.
                 Combined with ``outcome=AttackOutcome.ERROR`` this is the replacement for the
                 removed per-scenario error_attack_result_ids manifest. Defaults to None.
+            parent_attack_result_id (str | None, optional): Filter to the attack results that this
+                attack result's execution ran. Defaults to None.
             result_selection (AttackResultSelection): Return each distinct saved result ID with
                 ``ALL_RESULTS``, or the newest matching result per conversation with
                 ``LATEST_PER_CONVERSATION``. The default preserves existing callers.
@@ -14424,6 +14457,7 @@ class MemoryInterface(abc.ABC):
             converter_classes_match=converter_classes_match,
             has_converters=has_converters,
             include_scenario_attacks=include_scenario_attacks,
+            include_child_attacks=include_child_attacks,
             labels=labels,
             operator=operator,
             operation=operation,
@@ -14431,12 +14465,34 @@ class MemoryInterface(abc.ABC):
             targeted_harm_categories=targeted_harm_categories,
             identifier_filters=identifier_filters,
             scenario_result_id=scenario_result_id,
+            parent_attack_result_id=parent_attack_result_id,
             result_selection=result_selection,
             min_turns=min_turns,
             max_turns=max_turns,
             limit=limit,
             after=after,
         )
+
+    async def get_child_attack_result_counts_async(self, *, parent_attack_result_ids: Sequence[str]) -> dict[str, int]:
+        """
+        Count the saved attack results each attack result's execution ran, such as a decomposition's steps.
+
+        Args:
+            parent_attack_result_ids (Sequence[str]): The attack results to count children of.
+
+        Returns:
+            dict[str, int]: The number of children of each attack result that has any.
+        """
+        if not parent_attack_result_ids:
+            return {}
+        parent_id = AttackResultEntry.parent_attack_result_id
+        query = (
+            select(parent_id, func.count())
+            .where(parent_id.in_([uuid.UUID(value) for value in parent_attack_result_ids]))
+            .group_by(parent_id)
+        )
+        async with await self.get_session_async() as session:
+            return {str(parent): count for parent, count in await session.execute(query)}
 
     def get_unique_attack_labels(
         self,

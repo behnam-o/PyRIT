@@ -40,6 +40,7 @@ from pyrit.backend.models import (
     TargetListResponse,
     TargetResponseStatus,
 )
+from pyrit.backend.models.attacks import ChildAttackListResponse
 from pyrit.backend.models.common import (
     MAX_CURSOR_LENGTH,
     MAX_IDENTIFIER_LENGTH,
@@ -158,6 +159,7 @@ class TestAttackRoutes:
                 converter_types_match="all",
                 has_converters=None,
                 include_scenario_attacks=True,
+                include_child_attacks=True,
                 outcome="success",
                 operator=None,
                 operation=None,
@@ -242,6 +244,41 @@ class TestAttackRoutes:
 
             assert response.status_code == status.HTTP_200_OK
             assert mock_service.list_attacks_async.call_args.kwargs["include_scenario_attacks"] is False
+
+    def test_list_attacks_excludes_child_attacks_when_requested(self, client: TestClient) -> None:
+        """?include_child_attacks=false is parsed and forwarded."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.list_attacks_async = AsyncMock(
+                return_value=AttackListResponse(
+                    items=[],
+                    pagination=PaginationInfo(limit=20, has_more=False, next_cursor=None, prev_cursor=None),
+                )
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.get("/api/attacks", params={"include_child_attacks": "false"})
+
+            assert response.status_code == status.HTTP_200_OK
+            assert mock_service.list_attacks_async.call_args.kwargs["include_child_attacks"] is False
+
+    @pytest.mark.parametrize(("children", "expected_status"), [(None, 404), ([], 200)])
+    def test_list_child_attacks(
+        self, *, client: TestClient, children: list[AttackSummary] | None, expected_status: int
+    ) -> None:
+        """GET /attacks/{id}/children returns the service's children, or 404 for an unsaved attack."""
+        attack_result_id = str(uuid.uuid4())
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.list_child_attacks_async = AsyncMock(
+                return_value=None if children is None else ChildAttackListResponse(items=children)
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.get(f"/api/attacks/{attack_result_id}/children")
+
+            assert response.status_code == expected_status
+            assert mock_service.list_child_attacks_async.call_args.kwargs == {"attack_result_id": attack_result_id}
 
     @pytest.mark.parametrize("field", ["objective", "name"])
     def test_create_attack_success(self, *, client: TestClient, field: str) -> None:

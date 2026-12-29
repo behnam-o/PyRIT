@@ -529,6 +529,14 @@ History is next to the feature that produced the results, not a separate sidebar
 item. Use the History tab in Attacks or Scanner to filter saved results and inspect
 their conversations and scores.
 
+Attacks history lists each attack once. An attack that ran other attacks, such as a
+decomposition's steps or a sequence's children, expands to show them beneath it.
+Filters apply to the listed attacks, not to the ones beneath them. Such an attack has no
+conversation of its own, so opening it shows its outcome, the text its objective score
+judged (such as a decomposition's combined answer), and the attacks it ran. For a
+decomposition, it also shows which converter wrote that text and whether any single reply
+achieved the objective alone.
+
 Scanner history opens run-level progress and results, including runs from
 `technique.execute`. Its **ID** field accepts a complete conversation, attack,
 finding, or scenario result ID and searches all stored runs. Hover over the field

@@ -34,7 +34,7 @@ from pyrit.backend.models import (
     UpdateMainConversationRequest,
     UpdateMainConversationResponse,
 )
-from pyrit.backend.models.attacks import AttackMetadata, SaveConversationRequest
+from pyrit.backend.models.attacks import AttackMetadata, ChildAttackListResponse, SaveConversationRequest
 from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
 from pyrit.backend.models.operations import AttackFindingListResponse
 from pyrit.backend.models.scores import ApplyChatScorerRequest, ApplyChatScorerResponse
@@ -173,6 +173,10 @@ async def list_attacks(  # pyrit-async-suffix-exempt
         True,
         description="Include attacks created as part of scenario runs. Defaults to true.",
     ),
+    include_child_attacks: bool = Query(
+        True,
+        description="Include attacks that another saved attack ran, such as a decomposition's steps. Defaults to true.",
+    ),
     outcome: Literal["undetermined", "success", "failure", "error"] | None = Query(
         None, description="Filter by outcome"
     ),
@@ -253,6 +257,7 @@ async def list_attacks(  # pyrit-async-suffix-exempt
         converter_types_match=converter_types_match,
         has_converters=has_converters,
         include_scenario_attacks=include_scenario_attacks,
+        include_child_attacks=include_child_attacks,
         outcome=outcome,
         operator=operator,
         operation=operation,
@@ -422,6 +427,24 @@ async def get_attack_findings_async(attack_result_id: uuid.UUID) -> AttackFindin
         AttackFindingListResponse: The linked findings with their Operation names and evidence links.
     """
     return await OperationService().list_attack_findings_async(attack_result_id)
+
+
+@router.get(
+    "/{attack_result_id}/children",
+    response_model=ChildAttackListResponse,
+    responses={404: {"model": ProblemDetail, "description": "Attack not found"}},
+)
+async def list_child_attacks_async(attack_result_id: uuid.UUID) -> ChildAttackListResponse:
+    """
+    List the saved attacks an attack ran, such as a decomposition's steps, oldest first.
+
+    Returns:
+        ChildAttackListResponse: The child attack summaries.
+    """
+    children = await get_attack_service().list_child_attacks_async(attack_result_id=str(attack_result_id))
+    if children is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Attack '{attack_result_id}' not found")
+    return children
 
 
 @router.patch(

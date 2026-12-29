@@ -1014,6 +1014,22 @@ offer a bounded restart. Copy/branch, manual continuation, export and assessment
 stay disabled until the selected transcript is complete; legacy active/manual
 read behavior is unchanged.
 
+### Attacks run by another attack
+
+Each saved attack result records the attack result whose execution ran it, such as a
+decomposition for its steps. `GET /api/attacks?include_child_attacks=false` lists only
+attacks without a saved parent, and each summary's `child_count` says how many saved
+attacks it ran. `GET /api/attacks/{attack_result_id}/children` returns those attacks,
+oldest first; an unsaved attack returns 404 and a non-UUID ID returns 422.
+
+`GET /api/attacks/{attack_result_id}/metadata` reports `result_role`; an `orchestration`
+result ran other attacks instead of holding a conversation. When an attack's objective
+score judged text that is not one of its messages, such as a decomposition's combined
+answer, single-attack responses such as `GET /api/attacks/{attack_result_id}` return it as
+`scored_text`. For a decomposition, they also return `decomposition`: the converter that
+wrote that text, and whether any one step's reply achieved the objective on its own.
+Lists leave both unset.
+
 ### Scenario result artifacts
 
 `GET /api/scenarios/runs/{scenario_result_id}/artifacts` returns the selected
