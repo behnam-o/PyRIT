@@ -121,6 +121,14 @@ export const useAttackHistoryStyles = makeStyles({
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
+  objectiveLine: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalXS,
+    minWidth: 0,
+  },
+  // Holds a row's expand button, or keeps its objective aligned with rows that have one.
+  expandSlot: { width: '2rem', minWidth: '2rem', maxWidth: '2rem', flexShrink: 0, ...mobileTouchTarget },
   emptyValue: {
     color: tokens.colorNeutralForeground3,
   },

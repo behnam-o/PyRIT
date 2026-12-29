@@ -331,6 +331,30 @@ async def test_standalone_sequential_results_record_their_roles_without_a_parent
             assert technique.get_child("attack") == expected.get_identifier()
 
 
+@pytest.mark.parametrize("fail", [False, True])
+async def test_child_result_records_the_attack_that_ran_it_async(sqlite_instance: SQLiteMemory, fail: bool) -> None:
+    target = _RecordingTarget(fail=fail)
+    seed_group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
+    sequential = SequentialAttack(
+        objective_target=target,
+        child_attacks=[
+            SequentialChildAttack(strategy=PromptSendingAttack(objective_target=target), seed_group=seed_group)
+        ],
+    )
+
+    if fail:
+        with pytest.raises(RuntimeError):
+            await sequential.execute_async(objective="objective")
+    else:
+        await sequential.execute_async(objective="objective")
+
+    stored = {
+        result.attribution_data["result_role"]: result for result in await sqlite_instance.get_attack_results_async()
+    }
+    assert stored["orchestration"].parent_attack_result_id is None
+    assert stored["target_facing"].parent_attack_result_id == stored["orchestration"].attack_result_id
+
+
 async def test_history_from_an_earlier_execution_is_copied_into_a_new_conversation_async(
     sqlite_instance: SQLiteMemory,
 ) -> None:

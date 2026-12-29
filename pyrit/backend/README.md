@@ -1014,6 +1014,14 @@ offer a bounded restart. Copy/branch, manual continuation, export and assessment
 stay disabled until the selected transcript is complete; legacy active/manual
 read behavior is unchanged.
 
+### Attacks run by another attack
+
+Each saved attack result records the attack result whose execution ran it, such as a
+decomposition for its steps. `GET /api/attacks?include_child_attacks=false` lists only
+attacks without a saved parent, and each summary's `child_count` says how many saved
+attacks it ran. `GET /api/attacks/{attack_result_id}/children` returns those attacks,
+oldest first; an unsaved attack returns 404 and a non-UUID ID returns 422.
+
 ### Scenario result artifacts
 
 `GET /api/scenarios/runs/{scenario_result_id}/artifacts` returns the selected

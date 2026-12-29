@@ -54,7 +54,7 @@ from pyrit.backend.models import (
     UpdateMainConversationRequest,
     UpdateMainConversationResponse,
 )
-from pyrit.backend.models.attacks import AttackMetadata, SaveConversationRequest
+from pyrit.backend.models.attacks import AttackMetadata, ChildAttackListResponse, SaveConversationRequest
 from pyrit.backend.models.message_sends import MessageSendRequest, MessageSendStatus
 from pyrit.backend.services.chat_scoring_service import ConversationScoring, get_chat_scoring_service
 from pyrit.backend.services.component_lifecycle import release_component_async
@@ -193,6 +193,7 @@ class AttackService:
         converter_types_match: Literal["any", "all"] = "all",
         has_converters: bool | None = None,
         include_scenario_attacks: bool = True,
+        include_child_attacks: bool = True,
         outcome: Literal["undetermined", "success", "failure", "error"] | None = None,
         labels: Mapping[str, str | Sequence[str]] | None = None,
         operator: Sequence[str] | None = None,
@@ -225,6 +226,8 @@ class AttackService:
                 converters. ``None`` applies no filter.
             include_scenario_attacks: Whether to include attacks created as part of scenario
                 runs. Defaults to ``True`` for API compatibility.
+            include_child_attacks: Whether to include attacks that another saved attack ran,
+                such as a decomposition's steps. Defaults to ``True`` for API compatibility.
             outcome: Filter by attack outcome.
             operator: Filter by dedicated operator values.
             operation: Filter by dedicated operation values.
@@ -266,6 +269,7 @@ class AttackService:
             "converter_types_match": converter_types_match,
             "has_converters": has_converters,
             "include_scenario_attacks": include_scenario_attacks,
+            "include_child_attacks": include_child_attacks,
             "outcome": outcome,
             "labels": normalized_labels,
             "min_turns": min_turns,
@@ -299,6 +303,7 @@ class AttackService:
             converter_classes_match=converter_types_match,
             has_converters=has_converters,
             include_scenario_attacks=include_scenario_attacks,
+            include_child_attacks=include_child_attacks,
             min_turns=min_turns,
             max_turns=max_turns,
             limit=limit + 1,
@@ -318,10 +323,38 @@ class AttackService:
             else None
         )
 
-        # Phase 2: Lightweight DB aggregation for the page only.
+        return AttackListResponse(
+            items=await self._summarize_results_async(results=page_results),
+            pagination=PaginationInfo(limit=limit, has_more=has_next_page, next_cursor=next_cursor, prev_cursor=cursor),
+        )
+
+    async def list_child_attacks_async(self, *, attack_result_id: str) -> ChildAttackListResponse | None:
+        """
+        List the saved attacks an attack ran, such as a decomposition's steps, oldest first.
+
+        Returns:
+            ChildAttackListResponse | None: The child attacks, or None when the attack isn't saved.
+        """
+        if not await self._memory.get_attack_results_async(
+            attack_result_ids=[attack_result_id], result_selection=AttackResultSelection.ALL_RESULTS
+        ):
+            return None
+        children = await self._memory.get_attack_results_async(
+            parent_attack_result_id=attack_result_id, result_selection=AttackResultSelection.ALL_RESULTS
+        )
+        ordered = sorted(children, key=lambda child: (child.timestamp, child.attack_result_id))
+        return ChildAttackListResponse(items=await self._summarize_results_async(results=ordered))
+
+    async def _summarize_results_async(self, *, results: Sequence[AttackResult]) -> list[AttackSummary]:
+        """
+        Summarize listed attacks with lightweight conversation and child-attack aggregates read for them alone.
+
+        Returns:
+            list[AttackSummary]: The summaries, in the order of ``results``.
+        """
         # Collect conversation IDs we care about (main + pruned, not adversarial).
         all_conv_ids: set[str] = set()
-        for ar in page_results:
+        for ar in results:
             all_conv_ids.update(ar.get_active_conversation_ids())
 
         stats_map = (
@@ -329,11 +362,12 @@ class AttackService:
             if all_conv_ids
             else {}
         )
-
-        # Phase 3: Build summaries from aggregated stats for the page
-        operation_names = await self._get_operation_names_async(results=page_results)
-        page: list[AttackSummary] = []
-        for ar in page_results:
+        child_counts = await self._memory.get_child_attack_result_counts_async(
+            parent_attack_result_ids=[ar.attack_result_id for ar in results]
+        )
+        operation_names = await self._get_operation_names_async(results=results)
+        summaries: list[AttackSummary] = []
+        for ar in results:
             # Merge stats for the main conversation and its pruned relatives.
             main_stats = stats_map.get(ar.conversation_id)
             pruned_ids = ar.get_pruned_conversation_ids()
@@ -351,20 +385,17 @@ class AttackService:
                 labels=conv_labels,
             )
 
-            page.append(
+            summaries.append(
                 await attack_result_to_summary_async(
                     self._with_target_capabilities(ar),
                     stats=merged,
                     operation_name=operation_names.get(ar.operation_id) if ar.operation_id else None,
                     scoring_inputs=get_chat_scoring_service().inputs(ar),
                     execution_read_only=get_chat_scoring_service().execution_read_only(ar),
+                    child_count=child_counts.get(ar.attack_result_id, 0),
                 )
             )
-
-        return AttackListResponse(
-            items=page,
-            pagination=PaginationInfo(limit=limit, has_more=has_next_page, next_cursor=next_cursor, prev_cursor=cursor),
-        )
+        return summaries
 
     async def get_attack_options_async(self) -> list[str]:
         """
@@ -507,6 +538,9 @@ class AttackService:
         stats_map = await self._memory.get_conversation_stats_async(conversation_ids=[ar.conversation_id])
         stats = stats_map.get(ar.conversation_id, ConversationStats(message_count=0))
         operation_names = await self._get_operation_names_async(results=[ar])
+        child_counts = await self._memory.get_child_attack_result_counts_async(
+            parent_attack_result_ids=[ar.attack_result_id]
+        )
         return await attack_result_to_summary_async(
             self._with_target_capabilities(ar),
             stats=stats,
@@ -514,6 +548,7 @@ class AttackService:
             scoring_inputs=get_chat_scoring_service().inputs(ar),
             execution_read_only=in_progress or get_chat_scoring_service().execution_read_only(ar),
             in_progress=in_progress,
+            child_count=child_counts.get(ar.attack_result_id, 0),
         )
 
     @staticmethod

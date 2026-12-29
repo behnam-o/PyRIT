@@ -269,6 +269,9 @@ class AttackSummary(AttackResult[MessagePieceView, ScoreView]):
         default=False, description="The attack is still running in a scan; its result is not saved yet"
     )
     scenario_result_id: str | None = Field(default=None, description="The scan run that produced this attack")
+    child_count: int = Field(
+        default=0, description="Number of saved attacks this attack ran, such as a decomposition's steps"
+    )
 
     @computed_field
     @property
@@ -441,6 +444,12 @@ class AttackListResponse(BaseModel):
 
     items: list[AttackSummary] = Field(..., description="List of attack summaries")
     pagination: PaginationInfo = Field(..., description="Pagination metadata")
+
+
+class ChildAttackListResponse(BaseModel):
+    """The saved attacks an attack ran, such as a decomposition's steps."""
+
+    items: list[AttackSummary] = Field(..., description="Summaries of the attacks, oldest first")
 
 
 class AttackOptionsResponse(BaseModel):

@@ -67,6 +67,7 @@ import type {
   CreateConversationRequest,
   CreateConversationResponse,
   ChangeMainConversationResponse,
+  ChildAttackListResponse,
   ListRegisteredScenariosResponse,
   ListScenarioModulesResponse,
   RegisteredScenario,
@@ -741,6 +742,15 @@ export const attacksApi = {
     return response.data
   },
 
+  /** The saved attacks an attack ran, such as a decomposition's steps, oldest first. */
+  listChildAttacks: async (attackResultId: string, signal?: AbortSignal): Promise<ChildAttackListResponse> => {
+    const response = await apiClient.get<ChildAttackListResponse>(
+      `/attacks/${encodeURIComponent(attackResultId)}/children`,
+      withConfig({ signal }),
+    )
+    return response.data
+  },
+
   updateAttack: async (attackResultId: string, request: UpdateAttackRequest): Promise<AttackSummary> => {
     const response = await apiClient.patch<AttackSummary>(`/attacks/${encodeURIComponent(attackResultId)}`, request)
     return response.data
@@ -833,6 +843,7 @@ export const attacksApi = {
     converter_types_match?: 'any' | 'all'
     has_converters?: boolean
     include_scenario_attacks?: boolean
+    include_child_attacks?: boolean
     outcome?: string
     operator?: string[]
     operation?: string[]

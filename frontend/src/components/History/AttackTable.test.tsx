@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { makeTarget } from '@/test-utils/targetFixtures'
+import { attacksApi } from '@/services/api'
 import type { AttackSummary, TargetInstance } from '@/types'
 
 import AttackTable from './AttackTable'
@@ -10,6 +11,12 @@ import AttackTable from './AttackTable'
 jest.mock('./AttackHistory.styles', () => ({
   useAttackHistoryStyles: () => new Proxy({}, { get: () => '' }),
 }))
+
+jest.mock('@/services/api', () => ({
+  attacksApi: { listChildAttacks: jest.fn() },
+}))
+
+const mockListChildAttacks = attacksApi.listChildAttacks as jest.Mock
 
 const TestWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <FluentProvider theme={webLightTheme}>{children}</FluentProvider>
@@ -480,5 +487,54 @@ describe('AttackTable', () => {
 
     expect(screen.getByTestId('attacks-table')).toBeInTheDocument()
     expect(screen.queryByTestId('attack-row-ar-1')).not.toBeInTheDocument()
+  })
+
+  describe('attacks an attack ran', () => {
+    const decomposition: AttackSummary = {
+      ...sampleAttacks[1], attack_result_id: 'ar-parent', objective: 'Plan a picnic', child_count: 2,
+    }
+    const steps: AttackSummary[] = ['Choose a fruit', 'Choose a drink'].map((objective: string, index: number) => ({
+      ...sampleAttacks[1], attack_result_id: `ar-step-${index + 1}`, objective, parent_attack_result_id: 'ar-parent',
+    }))
+    const rowIds = (): Array<string | null> => screen.getAllByRole('row')
+      .map((row: HTMLElement) => row.getAttribute('data-testid'))
+      .filter((id: string | null) => id !== null)
+
+    it('should list them under the attack when its row is expanded', async () => {
+      const user = userEvent.setup()
+      mockListChildAttacks.mockResolvedValue({ items: steps })
+      const onOpenAttack = jest.fn()
+      render(<TestWrapper>
+        <AttackTable {...defaultProps} attacks={[decomposition, sampleAttacks[0]]} onOpenAttack={onOpenAttack} />
+      </TestWrapper>)
+
+      expect(screen.queryByTestId('attack-children-toggle-ar-1')).not.toBeInTheDocument()
+      const toggle = screen.getByRole('button', { name: 'Show the 2 attacks run by: Plan a picnic' })
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await user.click(toggle)
+
+      expect(await screen.findByTestId('attack-row-ar-step-2')).toBeInTheDocument()
+      expect(rowIds()).toEqual(['attack-row-ar-parent', 'attack-row-ar-step-1', 'attack-row-ar-step-2', 'attack-row-ar-1'])
+      expect(mockListChildAttacks).toHaveBeenCalledWith('ar-parent', expect.any(AbortSignal))
+      expect(onOpenAttack).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: 'Open attack: Choose a drink' }))
+      expect(onOpenAttack).toHaveBeenCalledWith('ar-step-2')
+
+      await user.click(screen.getByRole('button', { name: 'Hide the 2 attacks run by: Plan a picnic' }))
+      expect(screen.queryByTestId('attack-row-ar-step-1')).not.toBeInTheDocument()
+    })
+
+    it('should offer a retry when they fail to load', async () => {
+      const user = userEvent.setup()
+      mockListChildAttacks.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: steps })
+      render(<TestWrapper><AttackTable {...defaultProps} attacks={[decomposition]} /></TestWrapper>)
+
+      await user.click(screen.getByRole('button', { name: 'Show the 2 attacks run by: Plan a picnic' }))
+      await user.click(await screen.findByRole('button', { name: 'Retry' }))
+
+      expect(await screen.findByTestId('attack-row-ar-step-1')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
   })
 })

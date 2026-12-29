@@ -261,6 +261,10 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
     attribution_parent_id: str | None = None
     attribution_data: dict[str, Any] | None = None
 
+    # The attack result whose execution ran this one, such as a decomposition for its steps.
+    # None for an attack no other attack ran.
+    parent_attack_result_id: str | None = None
+
     @property
     def scoring_inputs(self) -> AttackScoringInputs | None:
         """The future evaluation inputs; None is unset, while a scorer of None is Off."""

@@ -1340,6 +1340,10 @@ export interface AttackSummary {
   in_progress?: boolean
   /** The scan run that produced this attack; null outside a scan. */
   scenario_result_id?: string | null
+  /** The saved attack whose execution ran this one, such as a decomposition for its steps. */
+  parent_attack_result_id?: string | null
+  /** How many saved attacks this attack ran, such as a decomposition's steps. */
+  child_count?: number
   manual_continuation?: ManualContinuation | null
   last_score?: BackendScore | null
   last_response?: BackendMessagePiece | null
@@ -1694,6 +1698,11 @@ export interface MessageSendObservation {
 export interface AttackListResponse {
   items: AttackSummary[]
   pagination: PaginationInfo
+}
+
+/** The saved attacks an attack ran, oldest first. */
+export interface ChildAttackListResponse {
+  items: AttackSummary[]
 }
 
 // --- Conversations ---

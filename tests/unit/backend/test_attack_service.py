@@ -12,7 +12,7 @@ import base64
 import json
 import uuid
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -107,6 +107,36 @@ async def test_missing_operation_rejected_before_target_or_media_preparation_asy
         target.assert_not_awaited()
         pieces.assert_not_awaited()
     assert await sqlite_instance.get_attack_results_async() == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_child_attacks_are_listed_under_the_attack_that_ran_them_async(sqlite_instance) -> None:
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    parent = make_attack_result(conversation_id="parent", attack_result_id=str(uuid.uuid4()), updated_at=started)
+    children = [
+        make_attack_result(
+            conversation_id=f"child-{index}",
+            attack_result_id=str(uuid.uuid4()),
+            updated_at=started + timedelta(seconds=index),
+        )
+        for index in range(2)
+    ]
+    for child in children:
+        child.parent_attack_result_id = parent.attack_result_id
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, *reversed(children)])
+    service = AttackService()
+
+    listed = await service.list_attacks_async(include_child_attacks=False)
+    nested = await service.list_child_attacks_async(attack_result_id=parent.attack_result_id)
+
+    assert [(item.attack_result_id, item.child_count) for item in listed.items] == [(parent.attack_result_id, 2)]
+    single = await service.get_attack_async(attack_result_id=parent.attack_result_id)
+    assert single is not None and single.child_count == 2
+    assert nested is not None
+    assert [(item.attack_result_id, item.parent_attack_result_id, item.child_count) for item in nested.items] == [
+        (child.attack_result_id, parent.attack_result_id, 0) for child in children
+    ]
+    assert await service.list_child_attacks_async(attack_result_id=str(uuid.uuid4())) is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -267,6 +297,7 @@ def _attack_filter_fingerprint(
     converter_types_match: str = "all",
     has_converters: bool | None = None,
     include_scenario_attacks: bool = True,
+    include_child_attacks: bool = True,
     outcome: str | None = None,
     labels: dict[str, str | list[str]] | None = None,
     min_turns: int | None = None,
@@ -280,6 +311,7 @@ def _attack_filter_fingerprint(
         "converter_types_match": converter_types_match,
         "has_converters": has_converters,
         "include_scenario_attacks": include_scenario_attacks,
+        "include_child_attacks": include_child_attacks,
         "outcome": outcome,
         "labels": normalize_label_filters(labels=labels),
         "min_turns": min_turns,

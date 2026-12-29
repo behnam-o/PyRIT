@@ -2651,6 +2651,11 @@ class AttackResultEntry(Base):
     )
     attribution_data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
+    #: ID of the attack result whose execution ran this one, such as a decomposition for its steps.
+    #: It matches ``AttackResultEntries.id`` by value rather than by foreign key, because the
+    #: parent's row is written when its execution finishes, after its children's.
+    parent_attack_result_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True, index=True)
+
     last_response: Mapped["PromptMemoryEntry | None"] = relationship(
         "PromptMemoryEntry",
         foreign_keys=[last_response_id],
@@ -2741,6 +2746,9 @@ class AttackResultEntry(Base):
         # an AttackResultAttribution is present on the AttackContext; otherwise None)
         self.attribution_parent_id = uuid.UUID(entry.attribution_parent_id) if entry.attribution_parent_id else None
         self.attribution_data = entry.attribution_data
+        self.parent_attack_result_id = (
+            uuid.UUID(entry.parent_attack_result_id) if entry.parent_attack_result_id else None
+        )
 
     @staticmethod
     def _prepare_atomic_attack_identifier(
@@ -2905,6 +2913,7 @@ class AttackResultEntry(Base):
             total_retries=self.total_retries or 0,
             attribution_parent_id=str(self.attribution_parent_id) if self.attribution_parent_id else None,
             attribution_data=self.attribution_data,
+            parent_attack_result_id=str(self.parent_attack_result_id) if self.parent_attack_result_id else None,
         )
 
 

@@ -103,6 +103,10 @@ still propagates.
 their direct children, not their grandchildren. These links survive database round-trips;
 they include confirmed child rows only, never IDs for children that were not saved.
 
+Each attack result also records `parent_attack_result_id`, the result of the attack execution
+that ran it, or None at the top level. So any attack that runs other attacks, such as
+`SequentialAttack` or `DecompositionAttack`, links its children without recording anything itself.
+
 ## When do you actually need a new executor class?
 
 Most of an executor's behavior comes from its *configuration and data*, not from new code. So before
