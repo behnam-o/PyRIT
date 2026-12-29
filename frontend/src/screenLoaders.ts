@@ -3,6 +3,7 @@
 // router renders later. Keep test-utils/preloadLazyScreens.ts in step with this list.
 export const screenLoaders = {
   chatWindow: () => import('./components/Chat/ChatWindow'),
+  orchestrationAttackDetails: () => import('./components/AttackResults/OrchestrationAttackDetails'),
   targetConfig: () => import('./components/Config/TargetConfig'),
   converterRegistry: () => import('./components/Registry/ConverterRegistry'),
   techniqueRegistry: () => import('./components/Registry/TechniqueRegistry'),

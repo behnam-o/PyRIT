@@ -70,6 +70,7 @@ from pyrit.models import (
     AttackResultSelection,
     ChatMessageRole,
     ComponentIdentifier,
+    ContentScorable,
     Conversation,
     ConversationReference,
     ConversationStats,
@@ -137,6 +138,19 @@ async def test_child_attacks_are_listed_under_the_attack_that_ran_them_async(sql
         (child.attack_result_id, parent.attack_result_id, 0) for child in children
     ]
     assert await service.list_child_attacks_async(attack_result_id=str(uuid.uuid4())) is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_single_attack_read_includes_the_text_its_score_judged_async(sqlite_instance) -> None:
+    score = Score(score_value="true", score_type="true_false", scorable=ContentScorable(value="Hubble, spring 1990."))
+    await sqlite_instance.add_scores_to_memory_async(scores=[score])
+    attack = AttackResult(conversation_id="", objective="Write a haiku", automated_score=score)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+
+    summary = await AttackService().get_attack_async(attack_result_id=attack.attack_result_id)
+
+    assert summary is not None
+    assert summary.scored_text == "Hubble, spring 1990."
 
 
 @pytest.mark.usefixtures("patch_central_database")

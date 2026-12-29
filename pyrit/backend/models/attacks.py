@@ -38,6 +38,7 @@ from pyrit.common import print_deprecation_message
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
+    AttackResultRole,
     ChatMessageRole,
     ComponentIdentifier,
     ConversationReference,
@@ -272,6 +273,13 @@ class AttackSummary(AttackResult[MessagePieceView, ScoreView]):
     child_count: int = Field(
         default=0, description="Number of saved attacks this attack ran, such as a decomposition's steps"
     )
+    scored_text: str | None = Field(
+        default=None,
+        description=(
+            "The text the objective score judged when it is not one of the attack's messages, such as a "
+            "decomposition's combined answer. Set on single-attack responses, not on lists."
+        ),
+    )
 
     @computed_field
     @property
@@ -385,6 +393,10 @@ class AttackMetadata(BaseModel):
         default=False, description="The attack is still running in a scan; its result is not saved yet"
     )
     scenario_result_id: str | None = Field(default=None, description="The scan run that produced this attack")
+    result_role: AttackResultRole = Field(
+        default=AttackResultRole.UNKNOWN,
+        description="What the result represents; an orchestration result ran other attacks instead of a conversation",
+    )
     manual_continuation: ManualContinuation | None = None
     last_response_message_piece_id: str | None = None
     related_conversation_count: int = Field(..., ge=0, description="Number of pruned conversations, excluding main")

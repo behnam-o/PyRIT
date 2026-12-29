@@ -1331,6 +1331,11 @@ export interface AttackSummary {
   target_unbound?: boolean
   converters: string[]
   outcome?: AttackOutcome | null
+  /** Why the attack reached its outcome. */
+  outcome_reason?: string | null
+  execution_time_ms?: number
+  error_type?: string | null
+  error_message?: string | null
   automated_score?: BackendScore | null
   human_score?: BackendScore | null
   chat_scorer?: RegisteredComponentReference | null
@@ -1344,6 +1349,8 @@ export interface AttackSummary {
   parent_attack_result_id?: string | null
   /** How many saved attacks this attack ran, such as a decomposition's steps. */
   child_count?: number
+  /** The text the objective score judged when it is not one of the attack's messages; set on single-attack reads. */
+  scored_text?: string | null
   manual_continuation?: ManualContinuation | null
   last_score?: BackendScore | null
   last_response?: BackendMessagePiece | null
@@ -1373,6 +1380,8 @@ export interface AttackMetadata extends Pick<AttackSummary,
 > {
   readonly execution_read_only: boolean
   readonly last_response_message_piece_id: string | null
+  /** An orchestration result ran other attacks instead of holding a conversation of its own. */
+  readonly result_role?: AttackResultRole
   /** Number of pruned references; excludes the main conversation. */
   readonly related_conversation_count: number
   readonly selected_conversation_id: string

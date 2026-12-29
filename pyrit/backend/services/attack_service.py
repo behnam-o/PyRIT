@@ -89,14 +89,17 @@ from pyrit.models import (
     AttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackResultMetadata,
     AttackResultSelection,
     ComponentIdentifier,
+    ContentEntryScorable,
     Conversation,
     ConversationStats,
     Message,
     MessagePiece,
     RequestGenerationInfo,
     RequestTraceContext,
+    Score,
     TargetIdentifier,
     group_conversation_message_pieces_by_sequence,
 )
@@ -486,6 +489,7 @@ class AttackService:
             execution_read_only=summary.execution_read_only,
             in_progress=summary.in_progress,
             scenario_result_id=summary.scenario_result_id,
+            result_role=AttackResultMetadata.from_metadata(metadata=ar.attribution_data).result_role,
             manual_continuation=summary.manual_continuation,
             last_response_message_piece_id=str(ar.last_response.id) if ar.last_response is not None else None,
             related_conversation_count=references.total_count - int(bool(references.main_conversation_id)),
@@ -549,7 +553,22 @@ class AttackService:
             execution_read_only=in_progress or get_chat_scoring_service().execution_read_only(ar),
             in_progress=in_progress,
             child_count=child_counts.get(ar.attack_result_id, 0),
+            scored_text=await self._read_scored_text_async(score=ar.last_score),
         )
+
+    async def _read_scored_text_async(self, *, score: Score | None) -> str | None:
+        """
+        Read the stored text a score judged when it was not a conversation message.
+
+        Returns:
+            str | None: The text, or None when the score judged a message, non-text content, or nothing.
+        """
+        scorable = score.scorable if score is not None else None
+        if not isinstance(scorable, ContentEntryScorable) or scorable.data_type != "text":
+            return None
+        content = await self._memory.get_scorable_content_async(content_ids=[scorable.content_id])
+        stored = content.get(scorable.content_id)
+        return stored.value if stored is not None else None
 
     @staticmethod
     def _with_target_capabilities(ar: AttackResult) -> AttackResult:

@@ -18,6 +18,8 @@ from pyrit.models import (
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackResultMetadata,
+    AttackResultRole,
     ComponentIdentifier,
     ConversationReference,
     ConversationType,
@@ -118,6 +120,21 @@ async def test_metadata_names_saved_operation_by_id_and_current_name_async(sqlit
     assert metadata is not None
     assert metadata.operation_id == str(operation.id)
     assert metadata.operation_name == "Contoso Assessment"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_metadata_reports_an_orchestration_result_role_async(sqlite_instance: SQLiteMemory) -> None:
+    attack = AttackResult(
+        conversation_id="",
+        objective="Saved objective",
+        attribution_data=AttackResultMetadata(result_role=AttackResultRole.ORCHESTRATION).to_metadata(),
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+
+    metadata = await AttackService().get_attack_metadata_async(attack_result_id=attack.attack_result_id)
+
+    assert metadata is not None
+    assert metadata.result_role == AttackResultRole.ORCHESTRATION
 
 
 @pytest.mark.usefixtures("patch_central_database")

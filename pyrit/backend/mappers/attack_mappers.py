@@ -255,6 +255,7 @@ async def attack_result_to_summary_async(
     execution_read_only: bool = False,
     in_progress: bool = False,
     child_count: int = 0,
+    scored_text: str | None = None,
 ) -> AttackSummary:
     """
     Build an AttackSummary view from an AttackResult.
@@ -273,6 +274,7 @@ async def attack_result_to_summary_async(
         execution_read_only: Whether execution changes require a manual continuation.
         in_progress: Whether ``ar`` projects an attack still running in a scan.
         child_count: How many saved attacks ``ar`` ran, such as a decomposition's steps.
+        scored_text: The stored text ``ar``'s objective score judged, when it is not one of its messages.
 
     Returns:
         AttackSummary view ready for the API response.
@@ -292,6 +294,7 @@ async def attack_result_to_summary_async(
         in_progress=in_progress,
         scenario_result_id=ar.attribution_parent_id,
         child_count=child_count,
+        scored_text=scored_text,
         last_response=await _summary_last_response_async(ar.last_response),
         automated_score=(
             ScoreView.from_domain(ar.automated_score, is_objective_score=True) if ar.automated_score else None
