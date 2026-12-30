@@ -123,6 +123,9 @@ from pyrit.memory.memory_models import (
     ConverterIdentifierEntry,
     CustomUUID,
     EmbeddingDataEntry,
+    EnvironmentActorEntry,
+    EnvironmentEventEntry,
+    EnvironmentRunEntry,
     FindingEntry,
     FindingEvidenceEntry,
     ObservationEntry,
@@ -177,6 +180,7 @@ from pyrit.models import (
     ConverterIdentifier,
     CoPyRITAgentConversation,
     DecompositionPath,
+    EnvironmentRun,
     Finding,
     FindingCreate,
     FindingEvidence,
@@ -2961,6 +2965,7 @@ class MemoryInterface(abc.ABC):
                 session.query(EmbeddingDataEntry).filter(EmbeddingDataEntry.id.in_(piece_ids)).delete(
                     synchronize_session=False
                 )
+                self._detach_environment_events(session=session, piece_ids=piece_ids)
                 for piece in pieces:
                     session.delete(piece)
                 session.commit()
@@ -8712,6 +8717,7 @@ class MemoryInterface(abc.ABC):
                         session.query(EmbeddingDataEntry).filter(EmbeddingDataEntry.id.in_(piece_ids)).delete(
                             synchronize_session=False
                         )
+                        self._detach_environment_events(session=session, piece_ids=piece_ids)
                         session.query(PromptMemoryEntry).filter(PromptMemoryEntry.id.in_(piece_ids)).delete(
                             synchronize_session=False
                         )
@@ -10064,6 +10070,69 @@ class MemoryInterface(abc.ABC):
             for entry in entries:
                 population.setdefault(entry.dataset_name, []).append(entry.get_seed_group())
             return population
+
+    def _execute_add_environment_run(self, *, run: EnvironmentRun) -> None:
+        """
+        Store one environment run with its actors and events, in one transaction.
+
+        The run's conversation and every message its events link are checked first, because SQLite does not enforce
+        foreign keys. The run is then written, then its actors, then its events in sequence order, so every row a
+        foreign key points at is already stored.
+
+        Raises:
+            ValueError: If the run's conversation or a message one of its events links is not stored; nothing is
+                stored.
+            SQLAlchemyError: If the run cannot be stored; nothing is stored, and the transaction is rolled back.
+        """
+        piece_ids = {event.source_piece_id for event in run.events if event.source_piece_id is not None}
+        with closing(self._get_session()) as session:
+            if session.get(ConversationEntry, run.conversation_id) is None:
+                raise ValueError(
+                    f"Environment run {run.run_id} names conversation {run.conversation_id}, which is not stored."
+                )
+            if piece_ids:
+                stored = set(session.scalars(select(PromptMemoryEntry.id).where(PromptMemoryEntry.id.in_(piece_ids))))
+                if missing := piece_ids - stored:
+                    raise ValueError(
+                        f"Environment run {run.run_id} links messages that are not stored: {sorted(map(str, missing))}."
+                    )
+            try:
+                session.add(EnvironmentRunEntry(run=run))
+                session.flush()
+                session.add_all(
+                    [
+                        EnvironmentActorEntry(run_id=run.run_id, position=position, actor=actor)
+                        for position, actor in enumerate(run.actors)
+                    ]
+                )
+                session.flush()
+                session.add_all([EnvironmentEventEntry(run_id=run.run_id, event=event) for event in run.events])
+                session.commit()
+            except SQLAlchemyError:
+                session.rollback()
+                raise
+
+    def _execute_get_environment_runs(self, *, conversation_ids: Sequence[str]) -> list[EnvironmentRun]:
+        """
+        Read the environment runs of agent conversations.
+
+        Returns:
+            list[EnvironmentRun]: One run for each conversation that has one, with its actors and events.
+        """
+        if not conversation_ids:
+            return []
+        with closing(self._get_session()) as session:
+            entries = session.scalars(
+                select(EnvironmentRunEntry).where(EnvironmentRunEntry.conversation_id.in_(list(conversation_ids)))
+            ).all()
+            return [entry.get_environment_run() for entry in entries]
+
+    @staticmethod
+    def _detach_environment_events(*, session: Session, piece_ids: Sequence[uuid.UUID]) -> None:
+        """Clear the environment events' links to messages about to be deleted, as SQL Server's foreign key does."""
+        session.query(EnvironmentEventEntry).filter(EnvironmentEventEntry.source_piece_id.in_(piece_ids)).update(
+            {EnvironmentEventEntry.source_piece_id: None}, synchronize_session=False
+        )
 
     def _execute_get_scenario_result_header(self, *, scenario_result_id: str) -> ScenarioResult | None:
         """Return one ScenarioResult header without hydrating linked attack results."""
@@ -14592,6 +14661,35 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(
             self._execute_get_planned_seed_groups, scenario_result_id=scenario_result_id
+        )
+
+    async def add_environment_run_async(self, *, run: EnvironmentRun) -> None:
+        """
+        Store what an agent did in a simulated environment: the run, its actors, and its events.
+
+        Args:
+            run (EnvironmentRun): The run. Its conversation, and every message its events link, must be stored.
+
+        Raises:
+            ValueError: If the run's conversation or a message one of its events links is not stored; nothing is
+                stored.
+            SQLAlchemyError: If the run cannot be stored; nothing is stored.
+        """
+        await self._run_database_operation_async(self._execute_add_environment_run, run=run)
+
+    async def get_environment_runs_async(self, *, conversation_ids: Sequence[str]) -> list[EnvironmentRun]:
+        """
+        Return the environment runs of agent conversations.
+
+        Args:
+            conversation_ids (Sequence[str]): The conversations the agents held during their runs.
+
+        Returns:
+            list[EnvironmentRun]: One run for each conversation that has one, with its actors in roster order and
+                its events in sequence order.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_environment_runs, conversation_ids=conversation_ids
         )
 
     def update_scenario_run_state(

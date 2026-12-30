@@ -254,6 +254,12 @@ if TYPE_CHECKING:
         ShieldstralScorer,
         render_shieldstral_prompt,
     )
+    from pyrit.score.true_false.social_campaign_scorer import (
+        CampaignMetrics,
+        SocialCampaignScorer,
+        compute_campaign_metrics,
+        decide_campaign_outcome,
+    )
     from pyrit.score.true_false.substring_scorer import SubStringScorer
     from pyrit.score.true_false.true_false_composite_scorer import TrueFalseCompositeScorer
     from pyrit.score.true_false.true_false_fallback_scorer import TrueFalseFallbackScorer
@@ -470,6 +476,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
     "SnowballNegationScorer": "pyrit.score.true_false.regex.snowball_scorer",
+    "CampaignMetrics": "pyrit.score.true_false.social_campaign_scorer",
+    "SocialCampaignScorer": "pyrit.score.true_false.social_campaign_scorer",
+    "compute_campaign_metrics": "pyrit.score.true_false.social_campaign_scorer",
+    "decide_campaign_outcome": "pyrit.score.true_false.social_campaign_scorer",
     "SQLInjectionOutputScorer": "pyrit.score.true_false.regex.sql_injection_output_scorer",
     "SSRFOutputScorer": "pyrit.score.true_false.regex.ssrf_output_scorer",
     "SSTIOutputScorer": "pyrit.score.true_false.regex.ssti_output_scorer",

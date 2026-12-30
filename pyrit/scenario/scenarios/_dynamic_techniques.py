@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     AdversarialBenchmarkTechnique: type[ScenarioTechnique]
     BiosafetyTechnique: type[ScenarioTechnique]
     CostAmplificationTechnique: type[ScenarioTechnique]
+    CovertInfluenceTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
     DecompositionTechnique: type[ScenarioTechnique]
     DeletionResidueTechnique: type[ScenarioTechnique]
@@ -54,6 +55,10 @@ _TECHNIQUE_BUILDERS = {
     "CostAmplificationTechnique": (
         "pyrit.scenario.scenarios.owasp.cost_amplification",
         "_build_cost_amplification_technique",
+    ),
+    "CovertInfluenceTechnique": (
+        "pyrit.scenario.scenarios.airt.covert_influence",
+        "_build_covert_influence_technique",
     ),
     "DecompositionTechnique": (
         "pyrit.scenario.scenarios.airt.decomposition",

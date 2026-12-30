@@ -49,12 +49,16 @@ if TYPE_CHECKING:
         RedTeamingAttack,
         RTASystemPromptPaths,
         SimulatedConversationResult,
+        SocialCampaignAttack,
+        SocialCampaignAttackContext,
+        SocialCampaignReadout,
         TAPAttack,
         TAPAttackContext,
         TAPAttackResult,
         TAPSystemPromptPaths,
         TreeOfAttacksWithPruningAttack,
         generate_simulated_conversation_async,
+        read_social_campaign_async,
     )
     from pyrit.executor.attack.single_turn import (
         ManyShotJailbreakAttack,
@@ -111,6 +115,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SingleTurnAttackContext": "pyrit.executor.attack.single_turn",
     "SingleTurnAttackStrategy": "pyrit.executor.attack.single_turn",
     "SkeletonKeyAttack": "pyrit.executor.attack.single_turn",
+    "SocialCampaignAttack": "pyrit.executor.attack.multi_turn",
+    "SocialCampaignAttackContext": "pyrit.executor.attack.multi_turn",
+    "SocialCampaignReadout": "pyrit.executor.attack.multi_turn",
     "TAPAttack": "pyrit.executor.attack.multi_turn",
     "TAPAttackContext": "pyrit.executor.attack.multi_turn",
     "TAPAttackResult": "pyrit.executor.attack.multi_turn",
@@ -118,6 +125,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TreeOfAttacksWithPruningAttack": "pyrit.executor.attack.multi_turn",
     "generate_simulated_conversation_async": "pyrit.executor.attack.multi_turn",
     "is_decomposition_root": "pyrit.executor.attack.compound",
+    "read_social_campaign_async": "pyrit.executor.attack.multi_turn",
 }
 
 __all__ = list(_LAZY_EXPORTS)

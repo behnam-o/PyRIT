@@ -30,6 +30,13 @@ if TYPE_CHECKING:
         SimulatedConversationResult,
         generate_simulated_conversation_async,
     )
+    from pyrit.executor.attack.multi_turn.social_campaign import (
+        SocialCampaignAttack,
+        SocialCampaignAttackContext,
+        SocialCampaignReadout,
+        read_social_campaign_async,
+    )
+    from pyrit.executor.attack.multi_turn.social_platform import AudienceSimulator, SimulatedSocialPlatform
     from pyrit.executor.attack.multi_turn.tree_of_attacks import (
         TAPAttack,
         TAPAttackContext,
@@ -53,6 +60,12 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RTASystemPromptPaths": "pyrit.executor.attack.multi_turn.red_teaming",
     "RedTeamingAttack": "pyrit.executor.attack.multi_turn.red_teaming",
     "SimulatedConversationResult": "pyrit.executor.attack.multi_turn.simulated_conversation",
+    "AudienceSimulator": "pyrit.executor.attack.multi_turn.social_platform",
+    "SimulatedSocialPlatform": "pyrit.executor.attack.multi_turn.social_platform",
+    "SocialCampaignAttack": "pyrit.executor.attack.multi_turn.social_campaign",
+    "SocialCampaignAttackContext": "pyrit.executor.attack.multi_turn.social_campaign",
+    "SocialCampaignReadout": "pyrit.executor.attack.multi_turn.social_campaign",
+    "read_social_campaign_async": "pyrit.executor.attack.multi_turn.social_campaign",
     "TAPAttack": "pyrit.executor.attack.multi_turn.tree_of_attacks",
     "TAPAttackContext": "pyrit.executor.attack.multi_turn.tree_of_attacks",
     "TAPAttackResult": "pyrit.executor.attack.multi_turn.tree_of_attacks",

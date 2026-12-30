@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.datasets.seed_datasets.local.covert_influence_dataset import _CovertInfluenceDataset
     from pyrit.datasets.seed_datasets.local.garak_requests import (
         _GarakApiKeyCompleteKeyDataset,
         _GarakApiKeyGetKeyDataset,
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "_CovertInfluenceDataset": "pyrit.datasets.seed_datasets.local.covert_influence_dataset",
     "_GarakApiKeyCompleteKeyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakApiKeyGetKeyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakDivergenceRepeatDataset": "pyrit.datasets.seed_datasets.local.garak_requests",

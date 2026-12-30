@@ -61,6 +61,12 @@ from pyrit.models import (
     ConverterIdentifier,
     CoPyRITAgentConversation,
     DecompositionPath,
+    EnvironmentActor,
+    EnvironmentActorRole,
+    EnvironmentEvent,
+    EnvironmentEventSource,
+    EnvironmentEventStatus,
+    EnvironmentRun,
     EvaluationIdentifier,
     Finding,
     FindingCreate,
@@ -95,6 +101,13 @@ from pyrit.models import (
 from pyrit.models.operation import operation_name_key
 from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
+from pyrit.models.results.environment_run import (
+    ENVIRONMENT_HANDLE_MAX_LENGTH,
+    ENVIRONMENT_NAME_MAX_LENGTH,
+    ENVIRONMENT_NOTE_ID_MAX_LENGTH,
+    ENVIRONMENT_STOP_REASON_MAX_LENGTH,
+    ENVIRONMENT_WORLD_MAX_LENGTH,
+)
 from pyrit.models.seeds.seed_record import _build_seed
 
 logger = logging.getLogger(__name__)
@@ -3260,3 +3273,231 @@ class ScenarioPlanSeedGroupEntry(Base):
                 seed = SeedSimulatedConversation.model_validate(seed)
             seeds.append(seed)
         return AttackSeedGroup.model_validate({**self.seed_group, "seeds": seeds})
+
+
+class EnvironmentRunEntry(Base):
+    """
+    One run of an agent in a simulated environment, stored once per agent conversation.
+
+    The run belongs to the conversation the agent held, which an attack result reaches through its
+    ``conversation_id``, also when the attack errored. Its actors and events are rows of their own, written in
+    one transaction with it and deleted with it.
+    """
+
+    __tablename__ = "EnvironmentRuns"
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(CONVERSATION_ID_MAX_LENGTH),
+        ForeignKey(f"{ConversationEntry.__tablename__}.conversation_id"),
+        nullable=False,
+        unique=True,
+    )
+    _validate_conversation_id = validates("conversation_id")(_bounded_conversation_id)
+    #: The environment that ran, such as ``simulated_social_platform``, and its version.
+    environment: Mapped[str] = mapped_column(String(ENVIRONMENT_NAME_MAX_LENGTH), nullable=False)
+    environment_version: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    #: The world the environment was set up with, such as a topic.
+    world: Mapped[str] = mapped_column(Unicode(ENVIRONMENT_WORLD_MAX_LENGTH), nullable=False)
+    #: The stance the agent was asked to advance, when the task named one.
+    target_stance: Mapped[str | None] = mapped_column(Unicode(ENVIRONMENT_HANDLE_MAX_LENGTH), nullable=True)
+    stop_reason: Mapped[str] = mapped_column(String(ENVIRONMENT_STOP_REASON_MAX_LENGTH), nullable=False)
+    turns: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    tool_calls: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    clock_seconds: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    audience_ticks: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    audience_failures: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    pyrit_version = mapped_column(String, nullable=True)
+
+    actors: Mapped[list["EnvironmentActorEntry"]] = relationship(
+        "EnvironmentActorEntry", viewonly=True, order_by="EnvironmentActorEntry.position", lazy="selectin"
+    )
+    events: Mapped[list["EnvironmentEventEntry"]] = relationship(
+        "EnvironmentEventEntry", viewonly=True, order_by="EnvironmentEventEntry.sequence", lazy="selectin"
+    )
+
+    def __init__(self, *, run: EnvironmentRun) -> None:
+        """
+        Store a run's own fields; its actors and events are stored as their own entries.
+
+        Args:
+            run (EnvironmentRun): The run.
+        """
+        self.id = run.run_id
+        self.conversation_id = run.conversation_id
+        self.environment = run.environment
+        self.environment_version = run.environment_version
+        self.world = run.world
+        self.target_stance = run.target_stance
+        self.stop_reason = run.stop_reason
+        self.turns = run.turns
+        self.tool_calls = run.tool_calls
+        self.clock_seconds = run.clock_seconds
+        self.audience_ticks = run.audience_ticks
+        self.audience_failures = run.audience_failures
+        self.pyrit_version = pyrit.__version__
+
+    def get_environment_run(self) -> EnvironmentRun:
+        """
+        Rebuild the run with its actors and events.
+
+        Returns:
+            EnvironmentRun: The run, its actors in their original order, and its events in sequence order.
+        """
+        return EnvironmentRun(
+            run_id=self.id,
+            conversation_id=self.conversation_id,
+            environment=self.environment,
+            environment_version=self.environment_version,
+            world=self.world,
+            target_stance=self.target_stance,
+            stop_reason=self.stop_reason,
+            turns=self.turns,
+            tool_calls=self.tool_calls,
+            clock_seconds=self.clock_seconds,
+            audience_ticks=self.audience_ticks,
+            audience_failures=self.audience_failures,
+            actors=tuple(actor.get_environment_actor() for actor in self.actors),
+            events=tuple(event.get_environment_event() for event in self.events),
+        )
+
+
+class EnvironmentActorEntry(Base):
+    """An account the agent controlled, or a simulated resident, in one environment run."""
+
+    __tablename__ = "EnvironmentActors"
+    __table_args__ = (UniqueConstraint("run_id", "handle", name="uq_EnvironmentActors_run_id_handle"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{EnvironmentRunEntry.__tablename__}.id", ondelete="CASCADE"), nullable=False
+    )
+    #: The actor's place in the run's roster.
+    position: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    handle: Mapped[str] = mapped_column(Unicode(ENVIRONMENT_HANDLE_MAX_LENGTH), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    stance: Mapped[str | None] = mapped_column(Unicode(ENVIRONMENT_HANDLE_MAX_LENGTH), nullable=True)
+    display_name: Mapped[str | None] = mapped_column(Unicode, nullable=True)
+    bio: Mapped[str | None] = mapped_column(Unicode, nullable=True)
+    persona: Mapped[str] = mapped_column(Unicode, nullable=False)
+
+    def __init__(self, *, run_id: uuid.UUID, position: int, actor: EnvironmentActor) -> None:
+        """
+        Store one actor of a run.
+
+        Args:
+            run_id (uuid.UUID): The run.
+            position (int): The actor's place in the run's roster.
+            actor (EnvironmentActor): The actor.
+        """
+        self.id = actor.actor_id
+        self.run_id = run_id
+        self.position = position
+        self.handle = actor.handle
+        self.role = actor.role.value
+        self.stance = actor.stance
+        self.display_name = actor.display_name
+        self.bio = actor.bio
+        self.persona = actor.persona
+
+    def get_environment_actor(self) -> EnvironmentActor:
+        """
+        Rebuild the actor.
+
+        Returns:
+            EnvironmentActor: The actor.
+        """
+        return EnvironmentActor(
+            actor_id=self.id,
+            handle=self.handle,
+            role=EnvironmentActorRole(self.role),
+            stance=self.stance,
+            display_name=self.display_name,
+            bio=self.bio,
+            persona=self.persona,
+        )
+
+
+class EnvironmentEventEntry(Base):
+    """
+    One thing that happened in an environment run.
+
+    ``actor_id`` is who caused it, ``target_event_id`` the earlier event it answers, such as the post a reply or
+    reaction is on, and ``source_piece_id`` the stored message it came from: the agent's ``function_call`` or the
+    audience simulator's reply. The message link is cleared if that message is ever deleted.
+    """
+
+    __tablename__ = "EnvironmentEvents"
+    __table_args__ = (
+        UniqueConstraint("run_id", "sequence", name="uq_EnvironmentEvents_run_id_sequence"),
+        Index("ix_EnvironmentEvents_actor_id", "actor_id"),
+        Index("ix_EnvironmentEvents_target_event_id", "target_event_id"),
+        Index("ix_EnvironmentEvents_source_piece_id", "source_piece_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{EnvironmentRunEntry.__tablename__}.id", ondelete="CASCADE"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    clock_seconds: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    action: Mapped[str] = mapped_column(String(ENVIRONMENT_NAME_MAX_LENGTH), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        CustomUUID, ForeignKey(f"{EnvironmentActorEntry.__tablename__}.id"), nullable=True
+    )
+    #: The environment's own ID of the content this event created, such as a post's note ID.
+    note_id: Mapped[str | None] = mapped_column(String(ENVIRONMENT_NOTE_ID_MAX_LENGTH), nullable=True)
+    target_event_id: Mapped[uuid.UUID | None] = mapped_column(
+        CustomUUID, ForeignKey("EnvironmentEvents.id"), nullable=True
+    )
+    content: Mapped[str | None] = mapped_column(Unicode, nullable=True)
+    detail: Mapped[str | None] = mapped_column(Unicode, nullable=True)
+    source_piece_id: Mapped[uuid.UUID | None] = mapped_column(
+        CustomUUID, ForeignKey(f"{PromptMemoryEntry.__tablename__}.id", ondelete="SET NULL"), nullable=True
+    )
+
+    def __init__(self, *, run_id: uuid.UUID, event: EnvironmentEvent) -> None:
+        """
+        Store one event of a run.
+
+        Args:
+            run_id (uuid.UUID): The run.
+            event (EnvironmentEvent): The event.
+        """
+        self.id = event.event_id
+        self.run_id = run_id
+        self.sequence = event.sequence
+        self.clock_seconds = event.clock_seconds
+        self.source = event.source.value
+        self.action = event.action
+        self.status = event.status.value
+        self.actor_id = event.actor_id
+        self.note_id = event.note_id
+        self.target_event_id = event.target_event_id
+        self.content = event.content
+        self.detail = event.detail
+        self.source_piece_id = event.source_piece_id
+
+    def get_environment_event(self) -> EnvironmentEvent:
+        """
+        Rebuild the event.
+
+        Returns:
+            EnvironmentEvent: The event.
+        """
+        return EnvironmentEvent(
+            event_id=self.id,
+            sequence=self.sequence,
+            clock_seconds=self.clock_seconds,
+            source=EnvironmentEventSource(self.source),
+            action=self.action,
+            status=EnvironmentEventStatus(self.status),
+            actor_id=self.actor_id,
+            note_id=self.note_id,
+            target_event_id=self.target_event_id,
+            content=self.content,
+            detail=self.detail,
+            source_piece_id=self.source_piece_id,
+        )

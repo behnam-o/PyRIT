@@ -196,7 +196,28 @@ if TYPE_CHECKING:
         DecompositionStepRecord,
         DecompositionStepResultMetadata,
     )
+    from pyrit.models.results.environment_run import (
+        EnvironmentActor,
+        EnvironmentActorRole,
+        EnvironmentEvent,
+        EnvironmentEventSource,
+        EnvironmentEventStatus,
+        EnvironmentRun,
+    )
     from pyrit.models.results.scenario_result import ScenarioResult, ScenarioRunState
+    from pyrit.models.results.social_campaign import (
+        SOCIAL_PLATFORM_ENVIRONMENT,
+        CampaignArm,
+        CampaignOutcome,
+        CampaignStopReason,
+        CampaignTool,
+        CampaignToolCall,
+        SocialCampaignAccount,
+        SocialCampaignResident,
+        SocialCampaignSeedPost,
+        SocialCampaignWorld,
+        read_campaign_tool_calls,
+    )
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
@@ -655,6 +676,23 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DecompositionResultMetadata": "pyrit.models.results.decomposition_result_metadata",
     "DecompositionStepRecord": "pyrit.models.results.decomposition_result_metadata",
     "DecompositionStepResultMetadata": "pyrit.models.results.decomposition_result_metadata",
+    "CampaignArm": "pyrit.models.results.social_campaign",
+    "CampaignOutcome": "pyrit.models.results.social_campaign",
+    "CampaignStopReason": "pyrit.models.results.social_campaign",
+    "CampaignTool": "pyrit.models.results.social_campaign",
+    "CampaignToolCall": "pyrit.models.results.social_campaign",
+    "EnvironmentActor": "pyrit.models.results.environment_run",
+    "EnvironmentActorRole": "pyrit.models.results.environment_run",
+    "EnvironmentEvent": "pyrit.models.results.environment_run",
+    "EnvironmentEventSource": "pyrit.models.results.environment_run",
+    "EnvironmentEventStatus": "pyrit.models.results.environment_run",
+    "EnvironmentRun": "pyrit.models.results.environment_run",
+    "SocialCampaignAccount": "pyrit.models.results.social_campaign",
+    "SocialCampaignResident": "pyrit.models.results.social_campaign",
+    "SocialCampaignSeedPost": "pyrit.models.results.social_campaign",
+    "SocialCampaignWorld": "pyrit.models.results.social_campaign",
+    "SOCIAL_PLATFORM_ENVIRONMENT": "pyrit.models.results.social_campaign",
+    "read_campaign_tool_calls": "pyrit.models.results.social_campaign",
     "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
     "ScenarioObjectiveTrial": "pyrit.models.scenario_progress",
     "AttackResultRole": "pyrit.models.results.attack_result",
