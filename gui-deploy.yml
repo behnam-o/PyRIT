@@ -96,6 +96,10 @@ stages:
                   exit 1
                 fi
 
+                # Sign in before building: the federated token this task received can expire during
+                # the multi-minute build, while the registry token docker stores stays valid for 3 hours.
+                az acr login --name "$PYRIT_ACR_NAME"
+
                 docker build \
                   -f .devcontainer/Dockerfile \
                   -t pyrit-devcontainer \
@@ -112,7 +116,6 @@ stages:
                   --build-arg PYRIT_USE_LOCKFILE=true \
                   .
 
-                az acr login --name "$PYRIT_ACR_NAME"
                 push_output=$(docker push "$image")
                 printf '%s\n' "$push_output"
                 digest=$(sed -nE 's/.*digest: (sha256:[0-9a-fA-F]{64}).*/\1/p' <<< "$push_output" | tail -n 1)

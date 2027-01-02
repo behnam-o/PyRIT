@@ -56,6 +56,10 @@ class TestPipelineGuardrails(unittest.TestCase):
             "docker build"
         )
 
+    def test_registry_sign_in_precedes_image_build(self) -> None:
+        assert self.pipeline_text.count("az acr login") == 1
+        assert self.pipeline_text.index("az acr login") < self.pipeline_text.index("docker build")
+
     def test_build_reclaims_docker_space_before_build_and_post_job_scanning(self) -> None:
         stage = next(stage for stage in self.pipeline["stages"] if stage.get("stage") == "Build")
         assert stage["pool"] == {"vmImage": "ubuntu-latest"}
